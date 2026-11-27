@@ -1,8 +1,24 @@
 # Agent Handoff in Antigravity (AHA)
 
+**English** | [简体中文](./README.zh-CN.md)
+
 > **Version**: `v0.3.0` · **Repository**: [https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
 
 AHA is an AionUi-style multi-agent workbench plugin for **Antigravity**. It lets you run multiple local coding agent CLIs (built-in and custom ACP agents) side by side inside Antigravity and seamlessly hand off a native Antigravity conversation (with an auto-generated local summary, touched files, and `git status`) to another CLI agent whenever you hit quota limits or want a second opinion.
+
+## Screenshots
+
+**1. Full-page Workbench inside Antigravity** — Three-pane layout with a project-grouped session sidebar, live chat, an in-session model + thinking-effort selector (e.g. `DeepSeek-V4.1-Flash` · `Low / High / Max`), and a right-hand Files / Changes / Preview pane.
+
+![AHA Workbench overview](./docs/images/workbench-overview.png)
+
+**2. Hand off a native Antigravity conversation** — Pick a source conversation with `Current project / All projects` filters, search, project names, turn counts, and `Quota Exhausted` badges; empty 0-turn conversations are hidden unless you tick "Show empty conversations".
+
+![Native Antigravity conversation handoff](./docs/images/native-handoff.png)
+
+**3. Multi-CLI launcher** — Claude Code, Codex, CodeBuddy, Hermes Agent, Pi (plus any custom ACP agent) with per-agent model & thinking-effort selection that defaults to `Follow agent / Magpie default`, and a permission mode picker.
+
+![CLI agent, model and permission picker](./docs/images/agent-picker.png)
 
 ## Features
 

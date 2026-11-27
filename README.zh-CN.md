@@ -1,0 +1,127 @@
+# Agent Handoff in Antigravity (AHA)
+
+[English](./README.md) | **简体中文**
+
+> **版本**：`v0.3.0` · **仓库地址**：[https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
+
+AHA 是一个运行在 **Antigravity** 里的 AionUi 风格多 Agent 工作台插件。你可以在 Antigravity 内同时运行多个本地编码 Agent CLI（内置 5 个 + 任意自定义 ACP Agent），当 Antigravity 额度用尽、或想换个 Agent 再看一眼时，一键把**原生 Antigravity 对话**（自动生成本地摘要、涉及文件、`git status`）接力给其他 CLI 继续干活。
+
+## 界面预览
+
+**1. Antigravity 内的全屏工作台**：三栏布局——按项目分组的会话侧栏、实时对话流、会话内「模型 + 思考强度」切换（例如 `DeepSeek-V4.1-Flash` · `Low / High / Max`），以及右侧的 文件 / 变更 / 预览 面板。
+
+![AHA 工作台总览](./docs/images/workbench-overview.png)
+
+**2. 从 Antigravity 原生对话接力**：支持「当前项目 / 全部项目」筛选与搜索，展示项目名、对话轮数、更新时间与 `Quota Exhausted`（额度耗尽）标记；默认隐藏 0 轮空对话，勾选「显示空对话」即可查看。
+
+![从 Antigravity 原生对话接力](./docs/images/native-handoff.png)
+
+**3. 多 CLI Agent 启动器**：Claude Code、Codex、CodeBuddy、Hermes Agent、Pi（以及任何自定义 ACP Agent），按 Agent 选择模型与思考强度（默认「跟随 Agent / Magpie 默认」），并可选择权限模式。
+
+![CLI Agent、模型与权限选择](./docs/images/agent-picker.png)
+
+## 核心功能
+
+- **全屏工作台（`open_workbench`）**：AionUi 风格三栏界面——按项目分组的会话侧栏、实时流式对话（Markdown、可折叠思考过程、工具调用卡片、交互式权限审批、`@文件` 引用、`/` 斜杠命令），右侧可折叠面板含 文件树、Git 变更、预览（代码、渲染后的 Markdown、Git Diff、图片），并支持一键 **在 Antigravity 中打开**。
+- **同模型聚合 + 思考强度 + 智能模型选择器**：
+  - 自动把平铺的思考强度变体（如 `model[low]` / `model[high]`、`model:effort`、ACP `_meta.effortOptions` 与 `configOptions`，包括 CodeBuddy 的 `thought_level` 以及 Claude 的 `low / medium / high / max`）合并为同一个基础模型，并提供分段式 **思考强度** 选择。
+  - 弹出式模型选择器支持实时搜索、**收藏**（`★`）、**最近使用**，且「跟随 Agent / Magpie 默认」始终置顶。
+- **会话内切换模型与思考强度**：
+  - 在对话顶栏或输入栏即可直接切换，无需离开当前会话（通过 ACP `session/set_model` + `session/set_config_option`，或 Claude 的 `control_request` / 原子化 `--resume` 切换）。
+  - **预选队列**：任务执行中切换模型会先排队（提示「⏳ 下一轮使用 …」），本轮结束后自动生效，可随时点 `×` 取消；切换失败则保留原模型并显示具体原因。
+- **自定义 ACP Agent 与自动更新设置（`⚙ 设置`）**：
+  - 可新增、编辑、删除并一键测试（`⚡ 测试 ACP 连接`）任意基于 stdio 的 ACP Agent（可执行文件或完整路径、启动参数、仅作用于子进程且不会通过 API 暴露的 `KEY=VALUE` 环境变量、默认权限模式），同时只读查看 5 个内置 CLI 的状态。
+  - **自动检测与手动更新（`🔄 更新`）**：启动时及每 6 小时自动检查 [GitHub 仓库](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)（可在设置中开关，状态持久化到 SQLite）；支持手动检查更新，以及一键更新（从干净的本地 Git 克隆部署时，自动执行 `git pull --ff-only` + `npm run release` 并平滑重启守护进程）。
+- **内置可视化文件夹浏览器（`📁 浏览`）**：在 Antigravity 沙箱 iframe 内即可浏览磁盘驱动器、快速访问（主目录、桌面、文档、最近工作区）、可点击面包屑、路径直达、目录筛选，以及行内 `+ 新建文件夹`。
+- **重新设计的 Antigravity 原生对话接力（`open_handoff_pane` 与工作台启动器）**：
+  - 自动读取原生对话标题与项目路径，默认隐藏 0 轮空对话（可用「显示空对话」开关查看），优先展示当前项目并支持「当前项目 / 全部项目」筛选与搜索，同时标记 `Quota Exhausted` 会话。
+  - 紧凑的可折叠 **上下文预览** 卡片（按需展开编辑完整上下文）搭配醒目的 **「接下来做什么（选填）」** 输入框，并支持一键 **把结论发回 Antigravity**（`updateModelContext`）。
+- **会话管理、草稿与细节打磨**：
+  - 按项目分组的可折叠侧栏（`当前项目 / 全部项目` + 即时搜索）、`···` 会话菜单支持行内 **重命名**、**归档 / 取消归档** 与 **6 秒内撤销删除**。
+  - **按会话持久化草稿**（切换会话或重新加载后自动恢复）、**中文输入法（IME）安全**（用 `Enter` 确认候选词不会误发送）、以及清晰的 **等待审批横幅** 和 `跳至审批 ↑` 按钮。
+- **Windows 零弹窗隔离**：在 Windows 上，AHA 会自动生成 `~/.gemini/aha-data/win-hide.cjs`，并通过 `NODE_OPTIONS=--require ...` 注入所有被拉起的 Agent 进程，使嵌套的 Node CLI 包装器（例如 `@agentclientprotocol/codex-acp` → `@openai/codex`）始终以 `windowsHide: true` 创建子进程，不再弹出空白 PowerShell / Windows Terminal 窗口。
+- **原生会话自动追踪（`Stop` Hook）**：轻量本地 Hook（`dist/hook.mjs`）在 `< 20ms` 内记录会话元数据，并标记额度 / 限流错误（`429` / `RESOURCE_EXHAUSTED`），不拖慢 Antigravity。
+- **本地优先的守护进程与安全**：HTTP + WebSocket 守护进程（`dist/daemon.mjs`）严格只绑定 `127.0.0.1`，每次启动生成随机 32 字节 Bearer Token，使用 SQLite（`node:sqlite`）持久化，零云端依赖。
+
+## 支持的 CLI Agent
+
+AHA 会从 `PATH` 中自动检测下列 5 个内置 CLI，也可在 **⚙ 设置** 中添加任意自定义 ACP Agent：
+
+| Agent | ID | 协议 | 启动命令 |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** | `claude` | `claude-stream` | `claude` |
+| **Codex** | `codex` | `acp` | `codex-acp` |
+| **CodeBuddy** | `codebuddy` | `acp` | `codebuddy --acp` |
+| **Hermes Agent** | `hermes` | `acp` | `hermes acp` |
+| **Pi** | `pi` | `acp` | `pi-acp` |
+| **自定义 ACP Agent** | （用户自定义） | `acp` | 可配置命令、参数及仅限子进程的环境变量 |
+
+## 与 Magpie 及本地 CLI 配置和平共处
+
+AHA 的设计目标是与 **Magpie** 以及你现有的 CLI 配置干净共存：
+
+- **严格只读**：AHA **绝不会**修改 `~/.claude`、`~/.codex`、`~/.codebuddy`、`~/.hermes`、`~/.pi`。
+- **默认优先的模型选择**：每个 Agent 的第一个模型选项始终是「跟随 Agent / Magpie 默认」（`id: "default"`），你现有的路由与默认配置开箱即用。
+- **零密钥泄露**：只读的模型元数据读取会剔除 API Key / Token；自定义 Agent 的 `env` 环境变量仅在本地保存并只传给子进程，绝不会通过 `/api/agents`、`/api/custom-agents` 或 `/api/bootstrap` 返回。
+
+## 安装、构建、部署与验收
+
+需要 **Node.js 22+**（已在内置 `node:sqlite` 的 Node 26 上测试）。
+
+```powershell
+# 0. 从 GitHub 克隆（全新安装，或用于应用内一键更新）
+git clone https://github.com/baolei-h/Agent-Handoff-for-Antigravity.git
+cd Agent-Handoff-for-Antigravity
+
+# 1. 安装依赖
+npm install --no-audit --no-fund
+
+# 2. TypeScript 类型检查
+npm run typecheck
+
+# 3. 构建单文件 UI + Node ESM 服务端包，并部署到 Antigravity 插件目录
+npm run release
+
+# 4. 运行端到端验收（守护进程、win-hide.cjs、模型聚合与 CodeBuddy thought_level、
+#    自动更新 API、文件夹浏览器、会话元数据、自定义 ACP 增删改、会话内切换模型、
+#    原生对话接力、Stop Hook、MCP stdio、CLI 冒烟）
+npm run verify
+```
+
+单独脚本说明：
+
+| 脚本 | 说明 |
+| :--- | :--- |
+| `npm run typecheck` | 运行 `tsc -p tsconfig.json --noEmit` |
+| `npm run build:ui` | 通过 Vite 构建自包含的 `dist/workbench.html` 与 `dist/aux.html` |
+| `npm run build:server` | 通过 esbuild 打包 `dist/daemon.mjs`、`dist/mcp.mjs`、`dist/hook.mjs` |
+| `npm run build` | 依次运行 `build:ui` 与 `build:server` |
+| `npm run deploy:plugin` | 将插件清单、UI 包、`install-meta.json` 与守护进程 sidecar 同步到 `~/.gemini/config/plugins/agent-handoff` |
+| `npm run release` | 完整 `build` + `deploy:plugin` |
+| `npm run verify` | 运行 `scripts/verify-all.mjs`（加 `-- --skip-smoke` 可跳过真实 CLI 冒烟测试） |
+
+## Antigravity 插件管理与更新
+
+`npm run deploy:plugin` 会把插件安装到：
+
+```text
+~/.gemini/config/plugins/agent-handoff/
+├── plugin.json
+├── mcp_config.json
+├── hooks.json
+├── assets/logo.svg
+├── dist/
+│   ├── daemon.mjs
+│   ├── mcp.mjs
+│   ├── hook.mjs
+│   ├── install-meta.json
+│   ├── workbench.html
+│   └── aux.html
+└── sidecars/aha-daemon/
+    ├── sidecar.json
+    └── daemon.mjs
+```
+
+- **自动更新与手动更新**：在 AHA 中打开 **⚙ 设置 → 🔄 更新**，可开关对 [baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity) 的自动检测、手动检查新版本 / 新提交，或触发一键更新（当插件由干净的本地 Git 克隆部署时，AHA 会执行 `git pull --ff-only`，通过 `npm run release` 重新构建并部署，然后平滑重启守护进程）。
+- **启用 / 停用 / 查看**：在 Antigravity 的 **自定义（Customizations）** 页面（或点击 `[Agent Handoff (AHA)](customization://agent-handoff)`）实时开关插件，无需重启，也无需手动修改 `~/.gemini/config/config.json`。
+- **数据目录**：运行时状态（`aha.db`、`daemon.json`、`native-sessions.json`、`model-cache.json` 以及 Windows 下的 `win-hide.cjs`）保存在 `~/.gemini/aha-data`（可通过 `AHA_DATA_DIR` 覆盖）。
