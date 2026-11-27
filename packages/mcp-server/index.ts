@@ -13,7 +13,7 @@ import {
 import { daemonInfoPath, readJson } from '../daemon/paths.ts';
 import type { DaemonInfo } from '../daemon/server.ts';
 
-const VERSION = '0.3.1';
+const VERSION = '0.3.2';
 const WORKBENCH_URI = 'ui://aha/workbench.html';
 const AUX_URI = 'ui://aha/aux.html';
 const MCP_APP_MIME = 'text/html;profile=mcp-app';

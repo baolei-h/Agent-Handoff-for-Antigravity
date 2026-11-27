@@ -11,7 +11,7 @@ import { HttpError, type SessionManager } from './sessions.ts';
 import type { Updater } from './updater.ts';
 import { browseDir, gitDiff, gitStatus, listDir, makeDir, readFileContent } from './workspace.ts';
 
-export const DAEMON_VERSION = '0.3.1';
+export const DAEMON_VERSION = '0.3.2';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 export interface DaemonInfo {
@@ -260,8 +260,38 @@ export async function startDaemonServer(deps: {
       if (method === 'POST' && sessPromptMatch) {
         const id = decodeSegment(sessPromptMatch[1]);
         const body = await readJsonBody(req);
-        sessions.sendPrompt(id, body?.text);
-        sendJson(res, 200, { ok: true });
+        const mode =
+          body?.mode === 'queue' || body?.mode === 'interrupt'
+            ? body.mode
+            : 'auto';
+        const result = await sessions.sendPrompt(id, body?.text, mode);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      const sessQueueClearMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/queue$/);
+      if (method === 'DELETE' && sessQueueClearMatch) {
+        const id = decodeSegment(sessQueueClearMatch[1]);
+        const session = sessions.clearQueuedPrompts(id);
+        sendJson(res, 200, { ok: true, session });
+        return;
+      }
+
+      const sessQueueSendNowMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/queue\/([^/]+)\/send-now$/);
+      if (method === 'POST' && sessQueueSendNowMatch) {
+        const id = decodeSegment(sessQueueSendNowMatch[1]);
+        const promptId = decodeSegment(sessQueueSendNowMatch[2]);
+        const result = await sessions.sendQueuedPromptNow(id, promptId);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      const sessQueueItemMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/queue\/([^/]+)$/);
+      if (method === 'DELETE' && sessQueueItemMatch) {
+        const id = decodeSegment(sessQueueItemMatch[1]);
+        const promptId = decodeSegment(sessQueueItemMatch[2]);
+        const session = sessions.removeQueuedPrompt(id, promptId);
+        sendJson(res, 200, { ok: true, session });
         return;
       }
 

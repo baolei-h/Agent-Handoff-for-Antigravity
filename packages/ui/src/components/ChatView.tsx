@@ -85,6 +85,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [cancelling, setCancelling] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [sendingBack, setSendingBack] = useState(false);
+  const [queueBusyId, setQueueBusyId] = useState<string | null>(null);
 
   // In-session model switching state
   const [switchingModel, setSwitchingModel] = useState(false);
@@ -106,6 +107,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setModelSwitchError(null);
     setModelPickerOpen(false);
     setPopupDismissed(false);
+    setQueueBusyId(null);
     stickToBottomRef.current = true;
   }, [session.id]);
 
@@ -228,21 +230,87 @@ export const ChatView: React.FC<ChatViewProps> = ({
     session.status === 'waiting_approval' || derived.pendingApprovals > 0;
   const isRunningOrStarting = session.status === 'running' || session.status === 'starting';
   const isActiveTurn = isRunningOrStarting || isWaitingApproval;
+  const queuedPrompts = session.queuedPrompts ?? [];
 
-  const handleSend = async () => {
+  const handleSend = async (mode: 'auto' | 'queue' | 'interrupt' = 'auto') => {
     const text = draft.trim();
-    if (!text || sending || isActiveTurn) return;
+    if (!text || sending) return;
     setSending(true);
     onDraftChange('');
     setPopupDismissed(false);
     stickToBottomRef.current = true;
     try {
-      await ahaClient.sendPrompt(session.id, text);
+      const res = await ahaClient.sendPrompt(session.id, text, mode);
+      if (res.session) onSessionPatched?.(res.session);
+      if (res.status === 'queued') {
+        onToast('已加入待发队列，当前轮次完成后自动发送');
+      } else if (res.status === 'interrupted') {
+        onToast('正在中断当前轮次并立即插队发送…');
+      }
     } catch (err) {
       onDraftChange(text);
       onToast(`发送失败: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleSendQueuedNow = async (promptId: string) => {
+    if (queueBusyId) return;
+    setQueueBusyId(promptId);
+    try {
+      const res = await ahaClient.sendQueuedPromptNow(session.id, promptId);
+      if (res.session) onSessionPatched?.(res.session);
+      onToast(
+        res.status === 'interrupted'
+          ? '正在中断当前轮次并立即发送该消息…'
+          : '已立即发送该排队消息',
+      );
+    } catch (err) {
+      onToast(`插队发送失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setQueueBusyId(null);
+    }
+  };
+
+  const handleEditQueued = async (item: { id: string; text: string }) => {
+    if (queueBusyId) return;
+    setQueueBusyId(item.id);
+    try {
+      const res = await ahaClient.removeQueuedPrompt(session.id, item.id);
+      if (res.session) onSessionPatched?.(res.session);
+      onDraftChange(draft.trim() ? `${item.text}\n${draft}` : item.text);
+      inputRef.current?.focus();
+    } catch (err) {
+      onToast(`退回编辑失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setQueueBusyId(null);
+    }
+  };
+
+  const handleRemoveQueued = async (promptId: string) => {
+    if (queueBusyId) return;
+    setQueueBusyId(promptId);
+    try {
+      const res = await ahaClient.removeQueuedPrompt(session.id, promptId);
+      if (res.session) onSessionPatched?.(res.session);
+    } catch (err) {
+      onToast(`移除排队消息失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setQueueBusyId(null);
+    }
+  };
+
+  const handleClearQueue = async () => {
+    if (queueBusyId) return;
+    setQueueBusyId('__all__');
+    try {
+      const res = await ahaClient.clearQueuedPrompts(session.id);
+      if (res.session) onSessionPatched?.(res.session);
+    } catch (err) {
+      onToast(`清空队列失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setQueueBusyId(null);
     }
   };
 
@@ -366,8 +434,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!isActiveTurn) {
-        void handleSend();
+      if ((e.ctrlKey || e.metaKey) && isActiveTurn) {
+        void handleSend('interrupt');
+      } else {
+        void handleSend('auto');
       }
     }
   };
@@ -727,6 +797,64 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         )}
 
+        {/* Queued mid-turn prompts panel */}
+        {queuedPrompts.length > 0 && (
+          <div className="aha-queue-panel">
+            <div className="aha-queue-head">
+              <span>🕒 待发送队列 ({queuedPrompts.length})</span>
+              {queuedPrompts.length > 1 && (
+                <button
+                  type="button"
+                  className="aha-btn aha-btn-ghost aha-btn-xs"
+                  disabled={queueBusyId !== null}
+                  onClick={() => void handleClearQueue()}
+                >
+                  清空
+                </button>
+              )}
+            </div>
+            <div className="aha-queue-list">
+              {queuedPrompts.map((item, idx) => (
+                <div key={item.id} className="aha-queue-item">
+                  <span className="aha-queue-index">#{idx + 1}</span>
+                  <span className="aha-queue-text" title={item.text}>
+                    {item.text}
+                  </span>
+                  <div className="aha-queue-actions">
+                    <button
+                      type="button"
+                      className="aha-btn aha-btn-xs"
+                      disabled={queueBusyId !== null}
+                      onClick={() => void handleSendQueuedNow(item.id)}
+                      title={isActiveTurn ? '中断当前轮次并立即发送此条' : '立即发送此条'}
+                    >
+                      {isActiveTurn ? '⚡ 插队' : '发送'}
+                    </button>
+                    <button
+                      type="button"
+                      className="aha-btn aha-btn-ghost aha-btn-xs"
+                      disabled={queueBusyId !== null}
+                      onClick={() => void handleEditQueued(item)}
+                      title="退回到输入框编辑"
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      className="aha-btn aha-btn-ghost aha-btn-xs"
+                      disabled={queueBusyId !== null}
+                      onClick={() => void handleRemoveQueued(item.id)}
+                      title="移除此条排队消息"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Inline model switch error notice */}
         {modelSwitchError && (
           <div
@@ -759,9 +887,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
             value={draft}
             placeholder={
               isWaitingApproval
-                ? '等待上方权限确认… 可先在此起草下一条消息（草稿自动保存）'
+                ? '等待上方权限确认… Enter 可排队下一条，Ctrl+Enter 取消当前并插队'
                 : isRunningOrStarting
-                  ? `${visual.label} 正在处理当前轮次… 可先输入下一条草稿`
+                  ? `${visual.label} 正在处理当前轮次… Enter 排队发送，Ctrl+Enter 立即插队`
                   : '输入指令… Enter 发送，Shift+Enter 换行，@ 引用文件，/ 斜杠命令'
             }
             onChange={(e) => {
@@ -804,37 +932,48 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
             </div>
             <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-              {isRunningOrStarting ? (
-                <button
-                  type="button"
-                  className="aha-btn aha-btn-danger aha-btn-sm"
-                  onClick={handleCancel}
-                  disabled={cancelling}
-                >
-                  {cancelling ? '停止中…' : '停止生成'}
-                </button>
-              ) : (
+              {isActiveTurn ? (
                 <>
-                  {isWaitingApproval && (
-                    <button
-                      type="button"
-                      className="aha-btn aha-btn-danger aha-btn-sm"
-                      onClick={handleCancel}
-                      disabled={cancelling}
-                    >
-                      {cancelling ? '停止中…' : '停止'}
-                    </button>
-                  )}
                   <button
                     type="button"
-                    className="aha-btn aha-btn-primary aha-btn-sm"
-                    onClick={() => void handleSend()}
-                    disabled={sending || !draft.trim() || isWaitingApproval}
-                    title={isWaitingApproval ? '请先处理上方审批卡片' : undefined}
+                    className="aha-btn aha-btn-danger aha-btn-sm"
+                    onClick={handleCancel}
+                    disabled={cancelling}
                   >
-                    {sending ? '发送中…' : '发送 ↵'}
+                    {cancelling ? '停止中…' : isWaitingApproval ? '停止' : '停止生成'}
                   </button>
+                  {draft.trim().length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className="aha-btn aha-btn-sm"
+                        onClick={() => void handleSend('queue')}
+                        disabled={sending}
+                        title="当前轮次完成后自动发送 (Enter)"
+                      >
+                        {sending ? '处理中…' : '排队 ↵'}
+                      </button>
+                      <button
+                        type="button"
+                        className="aha-btn aha-btn-primary aha-btn-sm"
+                        onClick={() => void handleSend('interrupt')}
+                        disabled={sending}
+                        title="中断当前轮次并立即发送 (Ctrl+Enter)"
+                      >
+                        ⚡ 插队
+                      </button>
+                    </>
+                  )}
                 </>
+              ) : (
+                <button
+                  type="button"
+                  className="aha-btn aha-btn-primary aha-btn-sm"
+                  onClick={() => void handleSend('auto')}
+                  disabled={sending || !draft.trim()}
+                >
+                  {sending ? '发送中…' : '发送 ↵'}
+                </button>
               )}
             </div>
           </div>

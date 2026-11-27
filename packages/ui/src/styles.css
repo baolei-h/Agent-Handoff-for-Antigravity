@@ -1360,6 +1360,66 @@ button:disabled {
   font-weight: 550;
 }
 
+/* Mid-turn Queued Prompts */
+.aha-queue-panel {
+  margin-bottom: 7px;
+  padding: 6px 9px;
+  border-radius: var(--aha-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--aha-accent) 35%, transparent);
+  background: color-mix(in srgb, var(--aha-accent) 8%, var(--aha-bg));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.aha-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--aha-accent);
+}
+.aha-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.aha-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: var(--aha-bg-2);
+  border: 1px solid var(--aha-border);
+  min-width: 0;
+}
+.aha-queue-index {
+  font-family: var(--aha-mono);
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--aha-accent);
+  flex-shrink: 0;
+}
+.aha-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--aha-fg);
+}
+.aha-queue-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 /* ModelPicker & Segmented Thinking Effort */
 .aha-mp-wrap {
   position: relative;

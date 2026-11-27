@@ -18,6 +18,7 @@ import type {
   NativeSessionInfo,
   PermissionMode,
   PushMessage,
+  QueuedPrompt,
   SessionRecord,
   StoredEvent,
   UpdateStatus,
@@ -189,7 +190,7 @@ export class AhaClient {
   private hintListeners = new Set<(hint: ToolHint) => void>();
 
   constructor() {
-    this.app = new App({ name: 'AHA', version: '0.3.1' }, {});
+    this.app = new App({ name: 'AHA', version: '0.3.2' }, {});
 
     // Register all host handlers BEFORE calling app.connect()
     this.app.ontoolinput = (params) => {
@@ -516,8 +517,42 @@ export class AhaClient {
     );
   }
 
-  sendPrompt(id: string, text: string): Promise<{ ok: boolean }> {
-    return this.api<{ ok: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, { text });
+  sendPrompt(
+    id: string,
+    text: string,
+    mode: 'auto' | 'queue' | 'interrupt' = 'auto',
+  ): Promise<{
+    ok: boolean;
+    status?: 'sent' | 'queued' | 'interrupted';
+    session?: SessionRecord;
+    queuedPrompt?: QueuedPrompt;
+  }> {
+    return this.api('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, { text, mode });
+  }
+
+  removeQueuedPrompt(id: string, promptId: string): Promise<{ ok: boolean; session: SessionRecord }> {
+    return this.api<{ ok: boolean; session: SessionRecord }>(
+      'DELETE',
+      `/api/sessions/${encodeURIComponent(id)}/queue/${encodeURIComponent(promptId)}`,
+    );
+  }
+
+  clearQueuedPrompts(id: string): Promise<{ ok: boolean; session: SessionRecord }> {
+    return this.api<{ ok: boolean; session: SessionRecord }>(
+      'DELETE',
+      `/api/sessions/${encodeURIComponent(id)}/queue`,
+    );
+  }
+
+  sendQueuedPromptNow(
+    id: string,
+    promptId: string,
+  ): Promise<{ ok: boolean; status: 'sent' | 'interrupted'; session: SessionRecord; queuedPrompt?: QueuedPrompt }> {
+    return this.api(
+      'POST',
+      `/api/sessions/${encodeURIComponent(id)}/queue/${encodeURIComponent(promptId)}/send-now`,
+      {},
+    );
   }
 
   cancelSession(id: string): Promise<{ ok: boolean }> {

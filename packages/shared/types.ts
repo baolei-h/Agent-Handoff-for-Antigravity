@@ -75,6 +75,12 @@ export interface AgentDescriptor {
 
 export type SessionStatus = 'starting' | 'ready' | 'running' | 'waiting_approval' | 'error' | 'stopped';
 
+export interface QueuedPrompt {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
 export interface SessionRecord {
   id: string;
   title: string;
@@ -95,6 +101,7 @@ export interface SessionRecord {
   effectiveEffort?: string;
   pendingModelId?: string;
   pendingEffort?: string;
+  queuedPrompts?: QueuedPrompt[];
   lastError?: string;
 }
 

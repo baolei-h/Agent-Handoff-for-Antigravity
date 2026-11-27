@@ -8,6 +8,7 @@ import type {
   ModelPrefs,
   PermissionMode,
   PushMessage,
+  QueuedPrompt,
   SessionRecord,
   SessionStatus,
   StoredEvent,
@@ -56,10 +57,19 @@ export interface ChangeModelResult {
   session: SessionRecord;
 }
 
+export type PromptMode = 'auto' | 'queue' | 'interrupt';
+
+export interface SendPromptResult {
+  status: 'sent' | 'queued' | 'interrupted';
+  session: SessionRecord;
+  queuedPrompt?: QueuedPrompt;
+}
+
 const VALID_PERMISSIONS = new Set<PermissionMode>(['ask', 'auto-edit', 'yolo']);
 const MAX_RING_SIZE = 500;
 const MAX_WORKSPACES = 20;
 const MAX_RECENTS_PER_AGENT = 12;
+const MAX_QUEUED_PROMPTS = 20;
 
 function isExistingDir(p: string): boolean {
   try {
@@ -102,6 +112,8 @@ export class SessionManager {
   private runners = new Map<string, Runner>();
   private startPromises = new Map<string, Promise<Runner>>();
   private runningTurns = new Set<string>();
+  private manualCancelSessions = new Set<string>();
+  private interruptCancelSessions = new Set<string>();
 
   constructor(
     private readonly store: Store,
@@ -636,7 +648,7 @@ export class SessionManager {
     this.publish({ cursor: this.cursor, sessionId: rec.id, patch: rec });
 
     if (initialPrompt) {
-      this.sendPrompt(rec.id, initialPrompt);
+      void this.sendPrompt(rec.id, initialPrompt);
     } else {
       void this.startRunner(rec.id)
         .then(() => this.flushPendingModel(rec.id))
@@ -653,16 +665,17 @@ export class SessionManager {
     return rec;
   }
 
-  sendPrompt(sessionId: string, text: string): void {
-    const session = this.store.getSession(sessionId);
-    if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
-    const promptText = typeof text === 'string' ? text.trim() : '';
-    if (!promptText) throw new HttpError(400, 'Prompt text cannot be empty');
-    if (this.runningTurns.has(sessionId)) {
-      throw new HttpError(409, 'Session is already running a turn. Wait for completion or cancel first.');
-    }
+  private isTurnActive(sessionId: string, session: SessionRecord): boolean {
+    return (
+      this.runningTurns.has(sessionId) ||
+      session.status === 'running' ||
+      session.status === 'waiting_approval'
+    );
+  }
 
+  private startTurn(sessionId: string, promptText: string): void {
     this.runningTurns.add(sessionId);
+    this.manualCancelSessions.delete(sessionId);
     const turnId = randomUUID();
     this.emitEvent(sessionId, { type: 'turn_start', turnId, text: promptText });
 
@@ -692,19 +705,144 @@ export class SessionManager {
           this.emitEvent(sessionId, { type: 'status', status: nextStatus });
         }
       } finally {
+        const wasManualCancel = this.manualCancelSessions.delete(sessionId);
+        const wasInterruptCancel = this.interruptCancelSessions.delete(sessionId);
+        if (wasInterruptCancel && !wasManualCancel) {
+          // Allow ACP servers (e.g. codebuddy --acp) to finish tearing down internal abort state after session/cancel.
+          await new Promise((r) => setTimeout(r, 750));
+        }
         this.runningTurns.delete(sessionId);
         await this.flushPendingModel(sessionId);
+        if (!wasManualCancel && !this.manualCancelSessions.has(sessionId) && this.store.getSession(sessionId)) {
+          this.flushNextQueuedPrompt(sessionId);
+        }
       }
     })();
   }
 
-  async cancel(sessionId: string): Promise<void> {
+  private flushNextQueuedPrompt(sessionId: string): void {
+    if (this.runningTurns.has(sessionId)) return;
+    const latest = this.store.getSession(sessionId);
+    if (!latest?.queuedPrompts?.length) return;
+    const [next, ...rest] = latest.queuedPrompts;
+    this.updateSession(sessionId, { queuedPrompts: rest.length ? rest : undefined });
+    this.startTurn(sessionId, next.text);
+  }
+
+  async sendPrompt(sessionId: string, text: string, mode: PromptMode = 'auto'): Promise<SendPromptResult> {
     const session = this.store.getSession(sessionId);
     if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+    const promptText = typeof text === 'string' ? text.trim() : '';
+    if (!promptText) throw new HttpError(400, 'Prompt text cannot be empty');
+
+    if (!this.isTurnActive(sessionId, session)) {
+      this.startTurn(sessionId, promptText);
+      return {
+        status: 'sent',
+        session: this.store.getSession(sessionId) ?? session,
+      };
+    }
+
+    const curQueue = session.queuedPrompts ?? [];
+    if (curQueue.length >= MAX_QUEUED_PROMPTS) {
+      throw new HttpError(400, `待发送队列已满（最多 ${MAX_QUEUED_PROMPTS} 条），请先处理或清空队列。`);
+    }
+
+    const item: QueuedPrompt = {
+      id: randomUUID(),
+      text: promptText,
+      createdAt: Date.now(),
+    };
+
+    if (mode === 'interrupt') {
+      const updated = this.updateSession(sessionId, { queuedPrompts: [item, ...curQueue] })!;
+      this.manualCancelSessions.delete(sessionId);
+      await this.cancel(sessionId, { forInterrupt: true });
+      if (!this.runningTurns.has(sessionId)) {
+        this.flushNextQueuedPrompt(sessionId);
+      }
+      return {
+        status: 'interrupted',
+        session: this.store.getSession(sessionId) ?? updated,
+        queuedPrompt: item,
+      };
+    }
+
+    const updated = this.updateSession(sessionId, { queuedPrompts: [...curQueue, item] })!;
+    return {
+      status: 'queued',
+      session: updated,
+      queuedPrompt: item,
+    };
+  }
+
+  removeQueuedPrompt(sessionId: string, promptId: string): SessionRecord {
+    const session = this.store.getSession(sessionId);
+    if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+    const curQueue = session.queuedPrompts ?? [];
+    const nextQueue = curQueue.filter((q) => q.id !== promptId);
+    if (nextQueue.length === curQueue.length) {
+      throw new HttpError(404, `Queued prompt not found: ${promptId}`);
+    }
+    return this.updateSession(sessionId, {
+      queuedPrompts: nextQueue.length ? nextQueue : undefined,
+    })!;
+  }
+
+  clearQueuedPrompts(sessionId: string): SessionRecord {
+    const session = this.store.getSession(sessionId);
+    if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+    return this.updateSession(sessionId, { queuedPrompts: undefined })!;
+  }
+
+  async sendQueuedPromptNow(sessionId: string, promptId: string): Promise<SendPromptResult> {
+    const session = this.store.getSession(sessionId);
+    if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+    const curQueue = session.queuedPrompts ?? [];
+    const item = curQueue.find((q) => q.id === promptId);
+    if (!item) throw new HttpError(404, `Queued prompt not found: ${promptId}`);
+    const rest = curQueue.filter((q) => q.id !== promptId);
+
+    if (!this.isTurnActive(sessionId, session)) {
+      const updated = this.updateSession(sessionId, { queuedPrompts: rest.length ? rest : undefined })!;
+      this.startTurn(sessionId, item.text);
+      return {
+        status: 'sent',
+        session: this.store.getSession(sessionId) ?? updated,
+        queuedPrompt: item,
+      };
+    }
+
+    const updated = this.updateSession(sessionId, { queuedPrompts: [item, ...rest] })!;
+    this.manualCancelSessions.delete(sessionId);
+    await this.cancel(sessionId, { forInterrupt: true });
+    if (!this.runningTurns.has(sessionId)) {
+      this.flushNextQueuedPrompt(sessionId);
+    }
+    return {
+      status: 'interrupted',
+      session: this.store.getSession(sessionId) ?? updated,
+      queuedPrompt: item,
+    };
+  }
+
+  async cancel(sessionId: string, opts?: { forInterrupt?: boolean }): Promise<void> {
+    const session = this.store.getSession(sessionId);
+    if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+    if (opts?.forInterrupt) {
+      this.manualCancelSessions.delete(sessionId);
+      this.interruptCancelSessions.add(sessionId);
+    } else {
+      this.interruptCancelSessions.delete(sessionId);
+      this.manualCancelSessions.add(sessionId);
+    }
     const runner = this.runners.get(sessionId);
     if (runner?.alive) {
       await runner.cancel();
-      this.emitEvent(sessionId, { type: 'info', message: 'Turn cancellation requested.' });
+      this.emitEvent(sessionId, {
+        type: 'info',
+        message: opts?.forInterrupt ? 'Interrupting current turn for priority message…' : 'Turn cancellation requested.',
+      });
     }
   }
 
@@ -725,6 +863,8 @@ export class SessionManager {
     }
     this.startPromises.delete(sessionId);
     this.runningTurns.delete(sessionId);
+    this.manualCancelSessions.delete(sessionId);
+    this.interruptCancelSessions.delete(sessionId);
     this.store.deleteSession(sessionId);
     const drafts = this.getDrafts();
     if (sessionId in drafts) {
@@ -744,6 +884,8 @@ export class SessionManager {
     }
     this.startPromises.clear();
     this.runningTurns.clear();
+    this.manualCancelSessions.clear();
+    this.interruptCancelSessions.clear();
     this.wakePollers();
   }
 }

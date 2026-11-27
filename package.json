@@ -1,6 +1,6 @@
 {
   "name": "agent-handoff-in-antigravity",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
   "description": "AHA - Agent handoff in Antigravity: an AionUi-style multi-agent workbench plugin for Antigravity.",

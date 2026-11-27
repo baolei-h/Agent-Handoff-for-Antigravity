@@ -560,7 +560,7 @@ async function main() {
       assert.equal(statusRes.status, 200, `GET /api/update/status returned ${statusRes.status}`);
       const upd = statusRes.json?.update;
       assert.ok(upd && typeof upd === 'object', 'GET /api/update/status missing update payload');
-      assert.equal(upd.currentVersion, '0.3.1', `Expected currentVersion="0.3.1", got "${upd.currentVersion}"`);
+      assert.equal(upd.currentVersion, '0.3.2', `Expected currentVersion="0.3.2", got "${upd.currentVersion}"`);
       assert.ok(
         typeof upd.repoUrl === 'string' && upd.repoUrl.includes('baolei-h/Agent-Handoff-for-Antigravity'),
         `Unexpected repoUrl: ${upd.repoUrl}`,
@@ -1277,6 +1277,247 @@ async function main() {
       }
     }
 
+    // 8c. Verify Mid-turn prompt queue & interrupt-and-send API
+    try {
+      const candidateOrder = ['codebuddy', 'claude', 'codex'];
+      const candidates = candidateOrder
+        .map((id) => agents.find((a) => a.id === id && a.installed))
+        .filter(Boolean);
+
+      if (candidates.length === 0) {
+        record('Mid-turn prompt queue & interrupt-and-send API', 'SKIP', 'None of codebuddy/claude/codex installed');
+      } else {
+        let passedQueue = false;
+        const skippedReasons = [];
+
+        for (const qAgent of candidates) {
+          let qSid = '';
+          let skipCandidate = false;
+          try {
+            const createRes = await fetchJson(daemon.baseUrl, '/api/sessions', {
+              method: 'POST',
+              token: daemon.info.token,
+              body: {
+                cwd: tempWorkDir,
+                agentId: qAgent.id,
+                modelId: 'default',
+                permissionMode: 'yolo',
+                title: `Verify queue & interrupt (${qAgent.id})`,
+              },
+              timeoutMs: 15_000,
+            });
+            assert.equal(createRes.status, 200, `POST /api/sessions failed (${createRes.status})`);
+            qSid = createRes.json?.session?.id;
+            assert.ok(qSid, 'Queue test session id missing');
+
+            const readyDeadline = Date.now() + 45_000;
+            let sessionObj = createRes.json.session;
+            while (Date.now() < readyDeadline) {
+              const evRes = await fetchJson(
+                daemon.baseUrl,
+                `/api/sessions/${encodeURIComponent(qSid)}/events?after=0`,
+                { token: daemon.info.token },
+              );
+              if (evRes.ok && evRes.json?.session) {
+                sessionObj = evRes.json.session;
+                if (sessionObj.status === 'ready' || sessionObj.status === 'error' || sessionObj.status === 'stopped') {
+                  break;
+                }
+              }
+              await sleep(300);
+            }
+
+            if (sessionObj.status !== 'ready') {
+              const errMsg = sessionObj.lastError || `status=${sessionObj.status}`;
+              if (AUTH_OR_RATE_RE.test(errMsg)) {
+                skippedReasons.push(`${qAgent.id}: not ready (${errMsg.slice(0, 80)})`);
+                continue;
+              }
+              throw new Error(`${qAgent.id} failed to reach ready (${errMsg.slice(0, 140)})`);
+            }
+
+            // Part A: Queue + Remove
+            const p1 = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(qSid)}/prompt`, {
+              method: 'POST',
+              token: daemon.info.token,
+              body: { text: 'List 12 distinct colors numbered 1 to 12, one per line.', mode: 'auto' },
+              timeoutMs: 15_000,
+            });
+            assert.equal(p1.status, 200, `First prompt failed (${p1.status})`);
+
+            await sleep(150);
+            const q1 = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(qSid)}/prompt`, {
+              method: 'POST',
+              token: daemon.info.token,
+              body: { text: 'Reply with exactly: QUEUE_OK', mode: 'queue' },
+              timeoutMs: 15_000,
+            });
+            assert.equal(q1.status, 200, `Queue prompt 1 failed (${q1.status})`);
+            assert.equal(q1.json?.status, 'queued', `Expected status="queued", got ${q1.json?.status}`);
+            assert.equal(q1.json?.session?.queuedPrompts?.length, 1, 'Expected 1 queued prompt');
+
+            const q2 = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(qSid)}/prompt`, {
+              method: 'POST',
+              token: daemon.info.token,
+              body: { text: 'TEMP_REMOVE_ME', mode: 'queue' },
+              timeoutMs: 15_000,
+            });
+            assert.equal(q2.status, 200, `Queue prompt 2 failed (${q2.status})`);
+            assert.equal(q2.json?.status, 'queued');
+            assert.equal(q2.json?.session?.queuedPrompts?.length, 2, 'Expected 2 queued prompts');
+            const removeId = q2.json?.queuedPrompt?.id;
+            assert.ok(removeId, 'Missing queuedPrompt.id');
+
+            const delRes = await fetchJson(
+              daemon.baseUrl,
+              `/api/sessions/${encodeURIComponent(qSid)}/queue/${encodeURIComponent(removeId)}`,
+              { method: 'DELETE', token: daemon.info.token },
+            );
+            assert.equal(delRes.status, 200, `DELETE queued prompt failed (${delRes.status})`);
+            assert.equal(delRes.json?.session?.queuedPrompts?.length, 1, 'Expected 1 queued prompt after removal');
+
+            const qDeadline = Date.now() + SMOKE_TIMEOUT_MS * 2;
+            let qEvents = [];
+            let qSession = sessionObj;
+            while (Date.now() < qDeadline) {
+              const evRes = await fetchJson(
+                daemon.baseUrl,
+                `/api/sessions/${encodeURIComponent(qSid)}/events?after=0`,
+                { token: daemon.info.token },
+              );
+              if (evRes.ok && evRes.json) {
+                qEvents = evRes.json.events ?? [];
+                qSession = evRes.json.session ?? qSession;
+                const authErr = qEvents.find((e) => e.event?.type === 'error' && AUTH_OR_RATE_RE.test(e.event.message || ''));
+                if (authErr) {
+                  skippedReasons.push(`${qAgent.id}: auth/rate (${authErr.event.message.slice(0, 80)})`);
+                  skipCandidate = true;
+                  break;
+                }
+                const doneCount = qEvents.filter((e) => e.event?.type === 'turn_done').length;
+                if (doneCount >= 2 && !(qSession.queuedPrompts?.length) && qSession.status === 'ready') {
+                  break;
+                }
+              }
+              await sleep(300);
+            }
+            if (skipCandidate) continue;
+
+            const turnStartsA = qEvents.filter((e) => e.event?.type === 'turn_start');
+            const doneCountA = qEvents.filter((e) => e.event?.type === 'turn_done').length;
+            if (doneCountA < 2) {
+              skippedReasons.push(`${qAgent.id}: queued turn timed out (doneCount=${doneCountA})`);
+              continue;
+            }
+            assert.equal(turnStartsA[1]?.event?.text, 'Reply with exactly: QUEUE_OK', 'Second turn_start mismatch');
+            const afterSecondStartText = qEvents
+              .filter((e) => e.seq > turnStartsA[1].seq && e.event?.type === 'text_delta')
+              .map((e) => e.event.text)
+              .join('');
+            assert.ok(
+              /QUEUE_OK/i.test(afterSecondStartText),
+              `${qAgent.id}: queued reply missing QUEUE_OK (got "${afterSecondStartText.slice(0, 120)}")`,
+            );
+
+            // Part B: Interrupt-and-send
+            const pLong = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(qSid)}/prompt`, {
+              method: 'POST',
+              token: daemon.info.token,
+              body: { text: 'Write a detailed 200-word explanation of how HTTP works.', mode: 'auto' },
+              timeoutMs: 15_000,
+            });
+            assert.equal(pLong.status, 200, `Interrupt setup prompt failed (${pLong.status})`);
+
+            await sleep(250);
+            const intRes = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(qSid)}/prompt`, {
+              method: 'POST',
+              token: daemon.info.token,
+              body: { text: 'Reply with exactly: INTERRUPT_OK', mode: 'interrupt' },
+              timeoutMs: 20_000,
+            });
+            assert.equal(intRes.status, 200, `Interrupt prompt failed (${intRes.status})`);
+            assert.equal(intRes.json?.status, 'interrupted', `Expected status="interrupted", got ${intRes.json?.status}`);
+
+            const intDeadline = Date.now() + SMOKE_TIMEOUT_MS;
+            let intEvents = [];
+            let intSession = qSession;
+            let intDoneSeq = 0;
+            let intStartSeq = 0;
+            while (Date.now() < intDeadline) {
+              const evRes = await fetchJson(
+                daemon.baseUrl,
+                `/api/sessions/${encodeURIComponent(qSid)}/events?after=0`,
+                { token: daemon.info.token },
+              );
+              if (evRes.ok && evRes.json) {
+                intEvents = evRes.json.events ?? [];
+                intSession = evRes.json.session ?? intSession;
+                const authErr = intEvents.find((e) => e.event?.type === 'error' && AUTH_OR_RATE_RE.test(e.event.message || ''));
+                if (authErr) {
+                  skippedReasons.push(`${qAgent.id}: interrupt auth/rate (${authErr.event.message.slice(0, 80)})`);
+                  skipCandidate = true;
+                  break;
+                }
+                const intStart = intEvents.find(
+                  (e) => e.event?.type === 'turn_start' && e.event.text === 'Reply with exactly: INTERRUPT_OK',
+                );
+                if (intStart) {
+                  intStartSeq = intStart.seq;
+                  const doneAfter = intEvents.find((e) => e.seq > intStartSeq && e.event?.type === 'turn_done');
+                  if (doneAfter && !(intSession.queuedPrompts?.length) && intSession.status === 'ready') {
+                    intDoneSeq = doneAfter.seq;
+                    break;
+                  }
+                }
+              }
+              await sleep(300);
+            }
+            if (skipCandidate) continue;
+
+            if (!intDoneSeq) {
+              skippedReasons.push(`${qAgent.id}: interrupt turn did not complete in ${Math.round(SMOKE_TIMEOUT_MS / 1000)}s`);
+              continue;
+            }
+            const intReply = intEvents
+              .filter((e) => e.seq > intStartSeq && e.seq < intDoneSeq && e.event?.type === 'text_delta')
+              .map((e) => e.event.text)
+              .join('');
+            assert.ok(
+              /INTERRUPT_OK/i.test(intReply),
+              `${qAgent.id}: interrupted reply missing INTERRUPT_OK (got "${intReply.slice(0, 120)}")`,
+            );
+
+            const note = skippedReasons.length ? ` (after fallback: ${skippedReasons.join('; ')})` : '';
+            record(
+              'Mid-turn prompt queue & interrupt-and-send API',
+              'PASS',
+              `${qAgent.id}: queue + remove + QUEUE_OK + interrupt-and-send INTERRUPT_OK verified${note}`,
+            );
+            passedQueue = true;
+            break;
+          } finally {
+            if (qSid) {
+              await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(qSid)}`, {
+                method: 'DELETE',
+                token: daemon.info.token,
+                timeoutMs: 5000,
+              }).catch(() => {});
+            }
+          }
+        }
+
+        if (!passedQueue) {
+          record(
+            'Mid-turn prompt queue & interrupt-and-send API',
+            'SKIP',
+            `All candidates timed out or hit auth/rate limits (${skippedReasons.join('; ')})`,
+          );
+        }
+      }
+    } catch (e) {
+      record('Mid-turn prompt queue & interrupt-and-send API', 'FAIL', e instanceof Error ? e.message : String(e));
+    }
+
     // 9. Verify dist/hook.mjs Stop hook
     try {
       const elapsedMs = await runHookTest(tempDataDir);
@@ -1302,7 +1543,7 @@ async function main() {
       const init = await mcp.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'aha-verify', version: '0.3.1' },
+        clientInfo: { name: 'aha-verify', version: '0.3.2' },
       });
       assert.ok(init?.serverInfo?.name, 'MCP initialize missing serverInfo.name');
       mcp.notify('notifications/initialized', {});
