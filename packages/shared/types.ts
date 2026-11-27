@@ -1,0 +1,223 @@
+// Shared protocol types between daemon, MCP server and UI.
+
+export type AgentId = 'claude' | 'codex' | 'codebuddy' | 'hermes' | 'pi' | (string & {});
+
+export type PermissionMode = 'ask' | 'auto-edit' | 'yolo';
+
+export interface EffortOption {
+  value: string;
+  label: string;
+  rawModelId?: string;
+}
+
+export interface ModelOption {
+  id: string;
+  name: string;
+  description?: string;
+  efforts?: EffortOption[];
+  defaultEffort?: string;
+  effortConfigId?: string;
+}
+
+export interface CustomAgentConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  defaultPermissionMode?: PermissionMode;
+  enabled?: boolean;
+}
+
+export interface CustomAgentTestResult {
+  ok: boolean;
+  agentInfo?: {
+    name?: string;
+    title?: string;
+    version?: string;
+  };
+  modelCount: number;
+  commandCount: number;
+  error?: string;
+  stderrTail?: string;
+}
+
+export interface ModelPrefs {
+  favorites: Record<string, string[]>;
+  recents: Record<string, string[]>;
+}
+
+export interface SlashCommand {
+  name: string;
+  description?: string;
+  hint?: string;
+}
+
+export interface AgentDescriptor {
+  id: AgentId;
+  name: string;
+  installed: boolean;
+  /** Human-readable launch line (never contains secrets). */
+  launch?: string;
+  protocol: 'acp' | 'claude-stream';
+  version?: string;
+  models: ModelOption[];
+  defaultModelId?: string;
+  commands: SlashCommand[];
+  /** When models were last probed (ms epoch). */
+  modelsProbedAt?: number;
+  probing?: boolean;
+  probeError?: string;
+  isCustom?: boolean;
+  command?: string;
+  args?: string[];
+}
+
+export type SessionStatus = 'starting' | 'ready' | 'running' | 'waiting_approval' | 'error' | 'stopped';
+
+export interface SessionRecord {
+  id: string;
+  title: string;
+  cwd: string;
+  agentId: AgentId;
+  /** 'default' means "follow the agent / Magpie default". */
+  modelId: string;
+  effort?: string;
+  permissionMode: PermissionMode;
+  externalSessionId?: string;
+  status: SessionStatus;
+  createdAt: number;
+  updatedAt: number;
+  archived?: boolean;
+  sourceNativeConversationId?: string;
+  /** Effective model reported by the agent, for display. */
+  effectiveModel?: string;
+  effectiveEffort?: string;
+  pendingModelId?: string;
+  pendingEffort?: string;
+  lastError?: string;
+}
+
+export interface ApprovalOption {
+  id: string;
+  name: string;
+  kind?: string;
+}
+
+export type StreamEvent =
+  | { type: 'turn_start'; turnId: string; text: string }
+  | { type: 'text_delta'; text: string }
+  | { type: 'thought_delta'; text: string }
+  | { type: 'tool_start'; id: string; title: string; kind?: string; input?: unknown }
+  | { type: 'tool_update'; id: string; status?: string; title?: string; output?: string }
+  | { type: 'approval_request'; id: string; title: string; kind?: string; input?: unknown; options: ApprovalOption[] }
+  | { type: 'approval_resolved'; id: string; optionId: string | null; auto?: boolean }
+  | { type: 'plan'; entries: { content: string; status?: string; priority?: string }[] }
+  | { type: 'commands'; commands: SlashCommand[] }
+  | { type: 'status'; status: SessionStatus }
+  | { type: 'turn_done'; stopReason?: string }
+  | { type: 'error'; message: string }
+  | { type: 'info'; message: string };
+
+export interface StoredEvent {
+  seq: number;
+  ts: number;
+  event: StreamEvent;
+}
+
+/** Live push envelope (WebSocket / poll). */
+export interface LiveEnvelope {
+  cursor: number;
+  sessionId: string;
+  seq: number;
+  ts: number;
+  event: StreamEvent;
+}
+
+export interface SessionPatchEnvelope {
+  cursor: number;
+  sessionId: string;
+  patch: SessionRecord;
+  event?: undefined;
+}
+
+export type PushMessage = LiveEnvelope | (SessionPatchEnvelope & { seq?: undefined });
+
+export interface NativeSessionInfo {
+  conversationId: string;
+  title: string;
+  hasNativeTitle?: boolean;
+  transcriptPath: string;
+  cwd?: string;
+  projectName?: string;
+  updatedAt: number;
+  quotaExhausted?: boolean;
+  lastError?: string;
+  turns: number;
+}
+
+export interface HandoffBrief {
+  conversationId: string;
+  cwd: string;
+  title: string;
+  projectName: string;
+  goalSummary: string;
+  contextText: string;
+  brief: string;
+  touchedFiles: string[];
+  gitStatus: string;
+  turnsIncluded: number;
+}
+
+export interface BrowseResult {
+  currentPath: string;
+  parentPath: string | null;
+  breadcrumbs: { label: string; path: string }[];
+  dirs: { name: string; path: string }[];
+  drives: string[];
+  quickLinks: { label: string; path: string }[];
+}
+
+export interface FileNode {
+  name: string;
+  path: string;
+  dir: boolean;
+  size?: number;
+}
+
+export interface GitChange {
+  status: string;
+  path: string;
+}
+
+export interface UpdateStatus {
+  currentVersion: string;
+  latestVersion?: string;
+  latestCommit?: string;
+  latestCommitMessage?: string;
+  releaseNotes?: string;
+  updateAvailable: boolean;
+  autoCheck: boolean;
+  lastCheckedAt?: number;
+  checking: boolean;
+  updating: boolean;
+  lastError?: string;
+  lastMessage?: string;
+  repoUrl: string;
+  canSelfUpdate: boolean;
+  sourceDir?: string;
+}
+
+export interface Bootstrap {
+  agents: AgentDescriptor[];
+  sessions: SessionRecord[];
+  native: NativeSessionInfo[];
+  workspaces: string[];
+  defaultCwd: string;
+  cursor: number;
+  version: string;
+  modelPrefs: ModelPrefs;
+  customAgents: CustomAgentConfig[];
+  drafts: Record<string, string>;
+  update: UpdateStatus;
+}

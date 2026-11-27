@@ -1,0 +1,14 @@
+{
+  "name": "agent-handoff",
+  "displayName": "Agent Handoff (AHA)",
+  "description": "AionUi-style multi-agent workbench inside Antigravity: run Claude Code, Codex, CodeBuddy, Hermes and Pi side by side, and hand off a native Antigravity conversation (with a local summary) to another agent when quota runs out.",
+  "version": "0.3.0",
+  "homepage": "https://github.com/baolei-h/Agent-Handoff-for-Antigravity",
+  "repository": "https://github.com/baolei-h/Agent-Handoff-for-Antigravity",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Agent Handoff workbench",
+    "Open the AHA handoff panel for this conversation",
+    "List which external agents AHA detected on this machine"
+  ]
+}

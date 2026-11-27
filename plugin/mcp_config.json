@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "hub": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/mcp.mjs"],
+      "env": {
+        "AHA_PLUGIN_ROOT": "${PLUGIN_ROOT}"
+      }
+    }
+  }
+}

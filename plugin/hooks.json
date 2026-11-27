@@ -1,0 +1,11 @@
+{
+  "aha-native-tracker": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}
