@@ -503,6 +503,9 @@ button:disabled {
   padding: 10px 12px;
   gap: 9px;
 }
+.aha-timeline > * {
+  flex-shrink: 0;
+}
 
 .aha-msg-user {
   align-self: flex-end;
@@ -516,34 +519,81 @@ button:disabled {
 }
 .aha-msg-assistant {
   align-self: stretch;
+  flex-shrink: 0;
   background: var(--aha-bg-2);
   border: 1px solid var(--aha-border);
   border-radius: 10px;
   padding: 11px 14px;
   min-width: 0;
-  overflow-x: auto;
+  overflow: visible;
 }
 
 .aha-thought {
+  flex-shrink: 0;
   border: 1px dashed var(--aha-border-2);
   border-radius: var(--aha-radius-sm);
   background: color-mix(in srgb, var(--aha-bg-2) 60%, transparent);
   font-size: 12px;
   color: var(--aha-fg-2);
 }
-.aha-thought summary {
+.aha-thought-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 6px 10px;
   cursor: pointer;
   user-select: none;
   font-weight: 500;
   color: var(--aha-fg-3);
+  list-style: none;
+}
+.aha-thought-summary::-webkit-details-marker {
+  display: none;
+}
+.aha-thought-summary::before {
+  content: '▸';
+  font-size: 11px;
+  opacity: 0.8;
+  transition: transform 0.12s ease;
+  flex-shrink: 0;
+}
+.aha-thought[open] > .aha-thought-summary::before {
+  transform: rotate(90deg);
+}
+.aha-thought-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  opacity: 0.85;
+}
+.aha-thought-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  opacity: 0.72;
 }
 .aha-thought-body {
-  padding: 0 10px 8px;
-  white-space: pre-wrap;
-  word-break: break-word;
+  border-top: 1px dashed var(--aha-border);
+  padding: 8px 10px;
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   font-size: 12px;
   color: var(--aha-fg-2);
+}
+.aha-thought-step + .aha-thought-step {
+  padding-top: 8px;
+  border-top: 1px dashed var(--aha-border);
+}
+.aha-thought-step-head {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--aha-fg-3);
+  margin-bottom: 3px;
 }
 
 .aha-tool-card {
@@ -996,6 +1046,9 @@ button:disabled {
 }
 .aha-md table {
   border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
   width: 100%;
   margin: 0.6em 0;
   font-size: 12px;

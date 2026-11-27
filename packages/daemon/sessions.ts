@@ -188,10 +188,10 @@ export class SessionManager {
   }
 
   private emitEvent(sessionId: string, event: StreamEvent): void {
-    const seq = this.store.appendEvent(sessionId, event);
+    const { seq, offset } = this.store.appendEvent(sessionId, event);
     const ts = Date.now();
     this.cursor += 1;
-    this.publish({ cursor: this.cursor, sessionId, seq, ts, event });
+    this.publish({ cursor: this.cursor, sessionId, seq, ts, event, ...(offset !== undefined ? { offset } : {}) });
   }
 
   private updateSession(sessionId: string, patch: Partial<SessionRecord>): SessionRecord | undefined {

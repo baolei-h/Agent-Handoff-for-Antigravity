@@ -132,6 +132,8 @@ export interface LiveEnvelope {
   seq: number;
   ts: number;
   event: StreamEvent;
+  /** For coalesced text_delta/thought_delta events, character offset within the stored seq row before appending this chunk. */
+  offset?: number;
 }
 
 export interface SessionPatchEnvelope {

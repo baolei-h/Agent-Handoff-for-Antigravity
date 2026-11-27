@@ -11,7 +11,7 @@ import { HttpError, type SessionManager } from './sessions.ts';
 import type { Updater } from './updater.ts';
 import { browseDir, gitDiff, gitStatus, listDir, makeDir, readFileContent } from './workspace.ts';
 
-export const DAEMON_VERSION = '0.3.0';
+export const DAEMON_VERSION = '0.3.1';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 export interface DaemonInfo {

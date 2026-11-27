@@ -49,6 +49,21 @@ function statusPillClass(status: string): string {
   return 'aha-pill';
 }
 
+function extractThoughtPreview(steps: { text: string }[]): string {
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const lines = steps[i].text.split(/\r?\n/);
+    for (const line of lines) {
+      const cleaned = line
+        .trim()
+        .replace(/^[#>*`_-]+\s*/, '')
+        .replace(/[*_`]+/g, '')
+        .trim();
+      if (cleaned) return cleaned;
+    }
+  }
+  return '';
+}
+
 export const ChatView: React.FC<ChatViewProps> = ({
   session,
   agent,
@@ -500,11 +515,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
             );
           }
 
-          if (item.kind === 'thought') {
+          if (item.kind === 'thought_group') {
+            const preview = extractThoughtPreview(item.steps);
             return (
               <details key={item.key} className="aha-thought">
-                <summary>💭 思考过程 ({item.text.length} 字符)</summary>
-                <div className="aha-thought-body">{item.text}</div>
+                <summary className="aha-thought-summary">
+                  <span>💭 思考过程</span>
+                  <span className="aha-thought-meta">
+                    {item.steps.length > 1
+                      ? `${item.steps.length} 步 · ${item.totalChars} 字符`
+                      : `${item.totalChars} 字符`}
+                  </span>
+                  {preview && <span className="aha-thought-preview">{preview}</span>}
+                </summary>
+                <div className="aha-thought-body">
+                  {item.steps.map((step, idx) => (
+                    <div key={idx} className="aha-thought-step">
+                      {item.steps.length > 1 && (
+                        <div className="aha-thought-step-head">步骤 {idx + 1}</div>
+                      )}
+                      <div
+                        className="aha-md"
+                        dangerouslySetInnerHTML={{ __html: renderMarkdown(step.text) }}
+                      />
+                    </div>
+                  ))}
+                </div>
               </details>
             );
           }

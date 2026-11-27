@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -559,7 +560,7 @@ async function main() {
       assert.equal(statusRes.status, 200, `GET /api/update/status returned ${statusRes.status}`);
       const upd = statusRes.json?.update;
       assert.ok(upd && typeof upd === 'object', 'GET /api/update/status missing update payload');
-      assert.equal(upd.currentVersion, '0.3.0', `Expected currentVersion="0.3.0", got "${upd.currentVersion}"`);
+      assert.equal(upd.currentVersion, '0.3.1', `Expected currentVersion="0.3.1", got "${upd.currentVersion}"`);
       assert.ok(
         typeof upd.repoUrl === 'string' && upd.repoUrl.includes('baolei-h/Agent-Handoff-for-Antigravity'),
         `Unexpected repoUrl: ${upd.repoUrl}`,
@@ -1044,6 +1045,238 @@ async function main() {
       }
     }
 
+    // 8b. Verify Live Multi-Chunk WebSocket Streaming Consistency (coalesced seq + offset)
+    let streamWs = null;
+    try {
+      const candidateOrder = ['codebuddy', 'claude', 'codex'];
+      const candidates = candidateOrder
+        .map((id) => agents.find((a) => a.id === id && a.installed))
+        .filter(Boolean);
+
+      if (candidates.length === 0) {
+        record('Live multi-chunk WebSocket streaming consistency', 'SKIP', 'None of codebuddy/claude/codex installed');
+      } else {
+        const wsUrl = `ws://127.0.0.1:${daemon.info.port}/ws?token=${encodeURIComponent(daemon.info.token)}`;
+        streamWs = new WebSocket(wsUrl);
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('WebSocket open timeout')), 8000);
+          streamWs.once('open', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+          streamWs.once('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        });
+
+        let passedStreaming = false;
+        const skippedReasons = [];
+
+        for (const streamAgent of candidates) {
+          let streamSessionId = '';
+          const liveBySeq = new Map();
+          let textFrames = 0;
+          let thoughtFrames = 0;
+          let coalescedChunks = 0;
+          let turnError = '';
+          let turnDone = false;
+
+          const onMessage = (raw) => {
+            try {
+              const msg = JSON.parse(String(raw));
+              if (msg?.sessionId !== streamSessionId || !msg.event) return;
+              const ev = msg.event;
+              if (ev.type === 'text_delta' || ev.type === 'thought_delta') {
+                if (ev.type === 'text_delta') textFrames += 1;
+                else thoughtFrames += 1;
+                if (typeof msg.offset === 'number' && msg.offset > 0) coalescedChunks += 1;
+
+                const prev = liveBySeq.get(msg.seq);
+                if (prev && prev.event.type === ev.type) {
+                  const curText = prev.event.text;
+                  let nextText = curText;
+                  if (typeof msg.offset === 'number') {
+                    if (msg.offset === curText.length) {
+                      nextText = curText + ev.text;
+                    } else if (msg.offset < curText.length) {
+                      if (msg.offset + ev.text.length > curText.length) {
+                        nextText = curText + ev.text.slice(curText.length - msg.offset);
+                      }
+                    } else {
+                      throw new Error(`Gap detected in live offset: seq=${msg.seq} offset=${msg.offset} curLen=${curText.length}`);
+                    }
+                  } else {
+                    nextText = curText + ev.text;
+                  }
+                  liveBySeq.set(msg.seq, { seq: msg.seq, ts: msg.ts, event: { ...ev, text: nextText } });
+                } else {
+                  liveBySeq.set(msg.seq, { seq: msg.seq, ts: msg.ts, event: ev });
+                }
+              } else if (ev.type === 'error') {
+                turnError = ev.message || 'unknown error';
+              } else if (ev.type === 'turn_done') {
+                turnDone = true;
+              }
+            } catch (e) {
+              if (!turnError) turnError = e instanceof Error ? e.message : String(e);
+            }
+          };
+
+          streamWs.on('message', onMessage);
+          try {
+            const createRes = await fetchJson(daemon.baseUrl, '/api/sessions', {
+              method: 'POST',
+              token: daemon.info.token,
+              body: {
+                cwd: tempWorkDir,
+                agentId: streamAgent.id,
+                modelId: 'default',
+                permissionMode: 'yolo',
+                title: `Verify live streaming (${streamAgent.id})`,
+              },
+              timeoutMs: 15_000,
+            });
+            assert.equal(createRes.status, 200, `POST /api/sessions failed (${createRes.status})`);
+            streamSessionId = createRes.json?.session?.id;
+            assert.ok(streamSessionId, 'Stream session id missing');
+
+            // Wait until session leaves starting state
+            const readyDeadline = Date.now() + 45_000;
+            let sessionObj = createRes.json.session;
+            while (Date.now() < readyDeadline) {
+              const evRes = await fetchJson(
+                daemon.baseUrl,
+                `/api/sessions/${encodeURIComponent(streamSessionId)}/events?after=0`,
+                { token: daemon.info.token },
+              );
+              if (evRes.ok && evRes.json?.session) {
+                sessionObj = evRes.json.session;
+                if (sessionObj.status === 'ready' || sessionObj.status === 'error' || sessionObj.status === 'stopped') {
+                  break;
+                }
+              }
+              await sleep(300);
+            }
+
+            if (sessionObj.status !== 'ready') {
+              const errMsg = sessionObj.lastError || `status=${sessionObj.status}`;
+              if (AUTH_OR_RATE_RE.test(errMsg)) {
+                skippedReasons.push(`${streamAgent.id}: not ready (auth/network: ${errMsg.slice(0, 80)})`);
+                continue;
+              }
+              throw new Error(`${streamAgent.id} session failed to reach ready (${errMsg.slice(0, 160)})`);
+            }
+
+            const promptRes = await fetchJson(
+              daemon.baseUrl,
+              `/api/sessions/${encodeURIComponent(streamSessionId)}/prompt`,
+              {
+                method: 'POST',
+                token: daemon.info.token,
+                body: {
+                  text: 'Count from 1 to 10 separated by commas, then write two short sentences explaining what you did.',
+                },
+                timeoutMs: 20_000,
+              },
+            );
+            assert.equal(promptRes.status, 200, `POST /prompt returned ${promptRes.status}`);
+
+            const turnDeadline = Date.now() + SMOKE_TIMEOUT_MS;
+            while (Date.now() < turnDeadline && !turnDone && !turnError) {
+              await sleep(250);
+            }
+            await sleep(300);
+
+            if (turnError && AUTH_OR_RATE_RE.test(turnError)) {
+              skippedReasons.push(`${streamAgent.id}: auth/rate (${turnError.slice(0, 80)})`);
+              continue;
+            }
+            if (!turnDone && !turnError) {
+              skippedReasons.push(`${streamAgent.id}: timed out after ${Math.round(SMOKE_TIMEOUT_MS / 1000)}s`);
+              continue;
+            }
+            assert.equal(turnError, '', `${streamAgent.id} turn emitted error: ${turnError}`);
+
+            const liveSorted = [...liveBySeq.values()].sort((a, b) => a.seq - b.seq);
+            const liveText = liveSorted
+              .filter((e) => e.event.type === 'text_delta')
+              .map((e) => e.event.text)
+              .join('');
+            const liveThought = liveSorted
+              .filter((e) => e.event.type === 'thought_delta')
+              .map((e) => e.event.text)
+              .join('');
+
+            const snapRes = await fetchJson(
+              daemon.baseUrl,
+              `/api/sessions/${encodeURIComponent(streamSessionId)}/events?after=0`,
+              { token: daemon.info.token },
+            );
+            assert.equal(snapRes.status, 200);
+            const snapEvents = snapRes.json?.events ?? [];
+            const storedText = snapEvents
+              .filter((e) => e.event?.type === 'text_delta')
+              .map((e) => e.event.text)
+              .join('');
+            const storedThought = snapEvents
+              .filter((e) => e.event?.type === 'thought_delta')
+              .map((e) => e.event.text)
+              .join('');
+
+            assert.ok(liveText.length >= 40, `${streamAgent.id}: Expected full liveText >= 40 chars, got ${liveText.length} ("${liveText}")`);
+            assert.equal(liveText, storedText, `${streamAgent.id}: Live WebSocket text does not match SQLite snapshot`);
+            assert.equal(liveThought, storedThought, `${streamAgent.id}: Live WebSocket thought does not match SQLite snapshot`);
+            for (let n = 1; n <= 10; n += 1) {
+              assert.ok(liveText.includes(String(n)), `${streamAgent.id}: Reassembled liveText missing "${n}": "${liveText}"`);
+            }
+
+            if (coalescedChunks < 1) {
+              console.log(`[info] stream consistency (${streamAgent.id}): single chunk only (coalescedChunks=0), trying next candidate`);
+              skippedReasons.push(`${streamAgent.id}: single-chunk only (coalescedChunks=0)`);
+              continue;
+            }
+
+            const note = skippedReasons.length ? ` (after fallback: ${skippedReasons.join('; ')})` : '';
+            record(
+              'Live multi-chunk WebSocket streaming consistency',
+              'PASS',
+              `${streamAgent.id}: ${textFrames} text + ${thoughtFrames} thought frames, ${coalescedChunks} coalesced, ${liveText.length} chars exact SQLite match${note}`,
+            );
+            passedStreaming = true;
+            break;
+          } finally {
+            streamWs.off('message', onMessage);
+            if (streamSessionId) {
+              await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(streamSessionId)}`, {
+                method: 'DELETE',
+                token: daemon.info.token,
+                timeoutMs: 5000,
+              }).catch(() => {});
+            }
+          }
+        }
+
+        if (!passedStreaming) {
+          const nonCoalescedOnly = skippedReasons.some((r) => r.includes('coalescedChunks=0'));
+          if (nonCoalescedOnly) {
+            throw new Error(`No candidate emitted coalescedChunks >= 1 (${skippedReasons.join('; ')})`);
+          }
+          record(
+            'Live multi-chunk WebSocket streaming consistency',
+            'SKIP',
+            `All candidates timed out or hit auth/rate limits (${skippedReasons.join('; ')})`,
+          );
+        }
+      }
+    } catch (e) {
+      record('Live multi-chunk WebSocket streaming consistency', 'FAIL', e instanceof Error ? e.message : String(e));
+    } finally {
+      if (streamWs) {
+        try { streamWs.close(); } catch { /* ignore */ }
+      }
+    }
+
     // 9. Verify dist/hook.mjs Stop hook
     try {
       const elapsedMs = await runHookTest(tempDataDir);
@@ -1069,7 +1302,7 @@ async function main() {
       const init = await mcp.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'aha-verify', version: '0.3.0' },
+        clientInfo: { name: 'aha-verify', version: '0.3.1' },
       });
       assert.ok(init?.serverInfo?.name, 'MCP initialize missing serverInfo.name');
       mcp.notify('notifications/initialized', {});

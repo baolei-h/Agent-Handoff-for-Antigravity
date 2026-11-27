@@ -3,7 +3,13 @@ import type { ApprovalOption, SlashCommand, StoredEvent } from '../../../shared/
 export type TimelineItem =
   | { kind: 'user'; key: string; text: string; ts: number }
   | { kind: 'assistant'; key: string; text: string; ts: number }
-  | { kind: 'thought'; key: string; text: string; ts: number }
+  | {
+      kind: 'thought_group';
+      key: string;
+      steps: { text: string; ts: number }[];
+      totalChars: number;
+      ts: number;
+    }
   | {
       kind: 'tool';
       key: string;
@@ -48,12 +54,19 @@ export function deriveChatState(events: StoredEvent[]): DerivedChatState {
   let commands: SlashCommand[] = [];
   let lastAssistantText = '';
 
+  let activeThoughtGroupIdx: number | null = null;
+  let lastVisibleKind: 'none' | 'thought' | 'assistant' | 'other' = 'none';
+  let thoughtIntervenedAfterAssistant = false;
+
   for (const stored of events) {
     const ev = stored.event;
     const key = `ev-${stored.seq}`;
 
     switch (ev.type) {
       case 'turn_start': {
+        activeThoughtGroupIdx = null;
+        lastVisibleKind = 'none';
+        thoughtIntervenedAfterAssistant = false;
         items.push({ kind: 'user', key, text: ev.text, ts: stored.ts });
         break;
       }
@@ -61,26 +74,70 @@ export function deriveChatState(events: StoredEvent[]): DerivedChatState {
       case 'text_delta': {
         const last = items[items.length - 1];
         if (last && last.kind === 'assistant') {
-          last.text += ev.text;
+          if (
+            thoughtIntervenedAfterAssistant &&
+            last.text.trim() &&
+            ev.text.trim() &&
+            !/\n\s*$/.test(last.text) &&
+            !/^\s*\n/.test(ev.text)
+          ) {
+            last.text += '\n\n' + ev.text;
+          } else {
+            last.text += ev.text;
+          }
           lastAssistantText = last.text;
         } else {
+          if (!ev.text.trim()) {
+            break;
+          }
           items.push({ kind: 'assistant', key, text: ev.text, ts: stored.ts });
           lastAssistantText = ev.text;
         }
+        thoughtIntervenedAfterAssistant = false;
+        lastVisibleKind = 'assistant';
         break;
       }
 
       case 'thought_delta': {
-        const last = items[items.length - 1];
-        if (last && last.kind === 'thought') {
-          last.text += ev.text;
-        } else {
-          items.push({ kind: 'thought', key, text: ev.text, ts: stored.ts });
+        if (!ev.text) break;
+        if (activeThoughtGroupIdx !== null) {
+          const group = items[activeThoughtGroupIdx];
+          if (group && group.kind === 'thought_group') {
+            if (lastVisibleKind === 'thought' && group.steps.length > 0) {
+              group.steps[group.steps.length - 1].text += ev.text;
+            } else if (ev.text.trim()) {
+              group.steps.push({ text: ev.text, ts: stored.ts });
+            } else {
+              break;
+            }
+            group.totalChars = group.steps.reduce((acc, s) => acc + s.text.length, 0);
+            group.ts = stored.ts;
+            if (lastVisibleKind === 'assistant') {
+              thoughtIntervenedAfterAssistant = true;
+            }
+            lastVisibleKind = 'thought';
+            break;
+          }
         }
+        if (!ev.text.trim()) break;
+        activeThoughtGroupIdx = items.length;
+        items.push({
+          kind: 'thought_group',
+          key,
+          steps: [{ text: ev.text, ts: stored.ts }],
+          totalChars: ev.text.length,
+          ts: stored.ts,
+        });
+        if (lastVisibleKind === 'assistant') {
+          thoughtIntervenedAfterAssistant = true;
+        }
+        lastVisibleKind = 'thought';
         break;
       }
 
       case 'tool_start': {
+        lastVisibleKind = 'other';
+        thoughtIntervenedAfterAssistant = false;
         const idx = toolIndex.get(ev.id);
         if (idx !== undefined) {
           const existing = items[idx];
@@ -106,6 +163,8 @@ export function deriveChatState(events: StoredEvent[]): DerivedChatState {
       }
 
       case 'tool_update': {
+        lastVisibleKind = 'other';
+        thoughtIntervenedAfterAssistant = false;
         const idx = toolIndex.get(ev.id);
         if (idx !== undefined) {
           const existing = items[idx];
@@ -132,6 +191,8 @@ export function deriveChatState(events: StoredEvent[]): DerivedChatState {
       }
 
       case 'approval_request': {
+        lastVisibleKind = 'other';
+        thoughtIntervenedAfterAssistant = false;
         const idx = approvalIndex.get(ev.id);
         if (idx !== undefined) {
           const existing = items[idx];
@@ -167,6 +228,8 @@ export function deriveChatState(events: StoredEvent[]): DerivedChatState {
       }
 
       case 'plan': {
+        lastVisibleKind = 'other';
+        thoughtIntervenedAfterAssistant = false;
         items.push({ kind: 'plan', key, entries: ev.entries, ts: stored.ts });
         break;
       }
@@ -177,18 +240,28 @@ export function deriveChatState(events: StoredEvent[]): DerivedChatState {
       }
 
       case 'error': {
+        lastVisibleKind = 'other';
+        thoughtIntervenedAfterAssistant = false;
         items.push({ kind: 'notice', key, level: 'error', message: ev.message, ts: stored.ts });
         break;
       }
 
       case 'info': {
+        lastVisibleKind = 'other';
+        thoughtIntervenedAfterAssistant = false;
         items.push({ kind: 'notice', key, level: 'info', message: ev.message, ts: stored.ts });
         break;
       }
 
       case 'status':
-      case 'turn_done':
         break;
+
+      case 'turn_done': {
+        activeThoughtGroupIdx = null;
+        lastVisibleKind = 'none';
+        thoughtIntervenedAfterAssistant = false;
+        break;
+      }
     }
   }
 

@@ -225,7 +225,7 @@ export class AcpRunner implements Runner {
       {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: 'aha', title: 'Agent Handoff in Antigravity', version: '0.3.0' },
+        clientInfo: { name: 'aha', title: 'Agent Handoff in Antigravity', version: '0.3.1' },
       },
       90_000,
     );

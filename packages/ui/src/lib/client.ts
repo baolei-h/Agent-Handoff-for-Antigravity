@@ -189,7 +189,7 @@ export class AhaClient {
   private hintListeners = new Set<(hint: ToolHint) => void>();
 
   constructor() {
-    this.app = new App({ name: 'AHA', version: '0.3.0' }, {});
+    this.app = new App({ name: 'AHA', version: '0.3.1' }, {});
 
     // Register all host handlers BEFORE calling app.connect()
     this.app.ontoolinput = (params) => {

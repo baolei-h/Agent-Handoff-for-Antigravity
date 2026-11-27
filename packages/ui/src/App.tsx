@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AgentDescriptor,
   CustomAgentConfig,
+  LiveEnvelope,
   ModelPrefs,
   NativeSessionInfo,
   PushMessage,
@@ -30,8 +31,74 @@ function mergeEvents(existing: StoredEvent[], incoming: StoredEvent[]): StoredEv
   if (!incoming.length) return existing;
   const bySeq = new Map<number, StoredEvent>();
   for (const e of existing) bySeq.set(e.seq, e);
-  for (const e of incoming) bySeq.set(e.seq, e);
+  for (const e of incoming) {
+    const prev = bySeq.get(e.seq);
+    if (
+      prev &&
+      prev.event.type === e.event.type &&
+      (prev.event.type === 'text_delta' || prev.event.type === 'thought_delta') &&
+      e.event.type === prev.event.type
+    ) {
+      if (prev.event.text.length > e.event.text.length) {
+        continue;
+      }
+    }
+    bySeq.set(e.seq, e);
+  }
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+function applyLiveEvent(
+  existing: StoredEvent[],
+  msg: LiveEnvelope,
+): { events: StoredEvent[]; needsResync: boolean } {
+  const ev = msg.event;
+  if (ev.type !== 'text_delta' && ev.type !== 'thought_delta') {
+    const bySeq = new Map<number, StoredEvent>();
+    for (const e of existing) bySeq.set(e.seq, e);
+    bySeq.set(msg.seq, { seq: msg.seq, ts: msg.ts, event: ev });
+    return {
+      events: [...bySeq.values()].sort((a, b) => a.seq - b.seq),
+      needsResync: false,
+    };
+  }
+
+  const idx = existing.findIndex((e) => e.seq === msg.seq);
+  if (idx >= 0) {
+    const prev = existing[idx];
+    if (prev.event.type === ev.type) {
+      const curText = prev.event.text;
+      let nextText: string;
+      if (typeof msg.offset === 'number') {
+        if (msg.offset === curText.length) {
+          nextText = curText + ev.text;
+        } else if (msg.offset < curText.length) {
+          const end = msg.offset + ev.text.length;
+          if (end <= curText.length) {
+            return { events: existing, needsResync: false };
+          }
+          nextText = curText + ev.text.slice(curText.length - msg.offset);
+        } else {
+          return { events: existing, needsResync: true };
+        }
+      } else {
+        nextText = curText + ev.text;
+      }
+      const next = [...existing];
+      next[idx] = { seq: msg.seq, ts: msg.ts, event: { ...ev, text: nextText } };
+      return { events: next, needsResync: false };
+    }
+    const next = [...existing];
+    next[idx] = { seq: msg.seq, ts: msg.ts, event: ev };
+    return { events: next, needsResync: false };
+  }
+
+  if (typeof msg.offset === 'number' && msg.offset > 0) {
+    return { events: existing, needsResync: true };
+  }
+
+  const next = [...existing, { seq: msg.seq, ts: msg.ts, event: ev }].sort((a, b) => a.seq - b.seq);
+  return { events: next, needsResync: false };
 }
 
 function upsertSession(list: SessionRecord[], patch: SessionRecord): SessionRecord[] {
@@ -80,6 +147,7 @@ export const App: React.FC = () => {
   );
 
   const loadedSessionsRef = useRef(new Set<string>());
+  const resyncingRef = useRef(new Set<string>());
   const toastTimerRef = useRef<number | null>(null);
   const toastSeqRef = useRef(0);
 
@@ -130,6 +198,24 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const resyncSessionEvents = useCallback((sessionId: string) => {
+    if (resyncingRef.current.has(sessionId)) return;
+    resyncingRef.current.add(sessionId);
+    ahaClient
+      .getSessionEvents(sessionId, 0)
+      .then(({ session, events }) => {
+        if (session) setSessions((prev) => upsertSession(prev, session));
+        setEventsBySession((prev) => ({
+          ...prev,
+          [sessionId]: mergeEvents(prev[sessionId] ?? [], events ?? []),
+        }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        resyncingRef.current.delete(sessionId);
+      });
+  }, []);
+
   useEffect(() => {
     const offTransport = ahaClient.onTransport(setTransport);
     const offAgents = ahaClient.onAgentsUpdated((nextAgents) => {
@@ -160,11 +246,17 @@ export const App: React.FC = () => {
         return;
       }
       if ('event' in msg && msg.event) {
-        const stored: StoredEvent = { seq: msg.seq, ts: msg.ts, event: msg.event };
-        setEventsBySession((prev) => ({
-          ...prev,
-          [msg.sessionId]: mergeEvents(prev[msg.sessionId] ?? [], [stored]),
-        }));
+        setEventsBySession((prev) => {
+          const applied = applyLiveEvent(prev[msg.sessionId] ?? [], msg);
+          if (applied.needsResync) {
+            queueMicrotask(() => resyncSessionEvents(msg.sessionId));
+          }
+          if (applied.events === prev[msg.sessionId]) return prev;
+          return {
+            ...prev,
+            [msg.sessionId]: applied.events,
+          };
+        });
         if (msg.event.type === 'status') {
           const nextStatus = msg.event.status;
           setSessions((prev) =>
@@ -184,7 +276,7 @@ export const App: React.FC = () => {
       offPush();
       ahaClient.dispose();
     };
-  }, [boot]);
+  }, [boot, resyncSessionEvents]);
 
   // Flush pending undo-deletes and dirty drafts on page unload / unmount
   useEffect(() => {

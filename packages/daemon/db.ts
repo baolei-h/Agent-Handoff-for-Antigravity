@@ -59,21 +59,22 @@ export class Store {
       .get(sessionId) as { seq: number; type: string; json: string } | undefined;
   }
 
-  appendEvent(sessionId: string, ev: StreamEvent): number {
+  appendEvent(sessionId: string, ev: StreamEvent): { seq: number; offset?: number } {
     const last = this.lastRow(sessionId);
     if ((ev.type === 'text_delta' || ev.type === 'thought_delta') && last && last.type === ev.type) {
       const prev = JSON.parse(last.json) as { text: string };
+      const offset = prev.text.length;
       prev.text += ev.text;
       this.db
         .prepare('UPDATE events SET json = ?, ts = ? WHERE session_id = ? AND seq = ?')
         .run(JSON.stringify({ ...ev, text: prev.text }), Date.now(), sessionId, last.seq);
-      return last.seq;
+      return { seq: last.seq, offset };
     }
     const seq = (last?.seq ?? 0) + 1;
     this.db
       .prepare('INSERT INTO events (session_id, seq, ts, type, json) VALUES (?, ?, ?, ?, ?)')
       .run(sessionId, seq, Date.now(), ev.type, JSON.stringify(ev));
-    return seq;
+    return ev.type === 'text_delta' || ev.type === 'thought_delta' ? { seq, offset: 0 } : { seq };
   }
 
   listEvents(sessionId: string, after = 0): StoredEvent[] {
