@@ -12,6 +12,9 @@ import { deriveChatState } from '../lib/chatState.ts';
 import { ahaClient } from '../lib/client.ts';
 import { renderMarkdown } from '../lib/markdown.ts';
 import { ModelPicker } from './ModelPicker.tsx';
+import { clipboardImages, useImageDraft } from '../lib/images.ts';
+import { ImageAttachments } from './ImageAttachments.tsx';
+import { Icon } from './Icon.tsx';
 
 interface ChatViewProps {
   session: SessionRecord;
@@ -88,6 +91,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [sendingBack, setSendingBack] = useState(false);
   const [queueBusyId, setQueueBusyId] = useState<string | null>(null);
+  const images = useImageDraft(session.id);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const supportsImages = session.supportsImages ?? agent?.supportsImages;
+  const hasMessage = Boolean(draft.trim() || images.attachments.length);
 
   // In-session model switching state
   const [switchingModel, setSwitchingModel] = useState(false);
@@ -236,14 +243,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleSend = async (mode: 'auto' | 'queue' | 'interrupt' = 'auto') => {
     const text = draft.trim();
-    if (!text || sending) return;
+    if (!hasMessage || sending || images.busy) return;
+    const attachments = images.attachments;
     setSending(true);
     onDraftChange('');
     setPopupDismissed(false);
     stickToBottomRef.current = true;
     try {
-      const res = await ahaClient.sendPrompt(session.id, text, mode);
+      const res = await ahaClient.sendPrompt(session.id, text, mode, attachments.map((image) => image.id));
       if (res.session) onSessionPatched?.(res.session);
+      if (attachments.length) void images.clear().catch(() => onToast('消息已发送，图片草稿清理失败，可手动移除'));
       if (res.status === 'queued') {
         onToast('已加入待发队列，当前轮次完成后自动发送');
       } else if (res.status === 'interrupted') {
@@ -582,7 +591,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
           if (item.kind === 'user') {
             return (
               <div key={item.key} className="aha-msg-user">
-                {item.text}
+                <ImageAttachments attachments={item.attachments ?? []} />
+                {item.text && <div>{item.text}</div>}
+                {!!item.attachments?.length && (
+                  <button type="button" className="aha-btn aha-btn-ghost aha-btn-xs aha-image-reuse" disabled={sending || images.busy} onClick={() => void images.restore(item.attachments!).catch(() => onToast('图片草稿保存失败，请重试'))}>再次附加</button>
+                )}
               </div>
             );
           }
@@ -602,7 +615,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             return (
               <details key={item.key} className="aha-thought">
                 <summary className="aha-thought-summary">
-                  <span>💭 思考过程</span>
+                  <span className="aha-inline-icon"><Icon name="thought" size={14} />思考过程</span>
                   <span className="aha-thought-meta">
                     {item.steps.length > 1
                       ? `${item.steps.length} 步 · ${item.totalChars} 字符`
@@ -632,7 +645,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             return (
               <details key={item.key} className="aha-tool-card">
                 <summary>
-                  <span>🔧</span>
+                  <Icon name="tool" size={14} />
                   <span className="aha-tool-title" title={item.title}>
                     {item.title}
                   </span>
@@ -813,7 +826,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {queuedPrompts.length > 0 && (
           <div className="aha-queue-panel">
             <div className="aha-queue-head">
-              <span>🕒 待发送队列 ({queuedPrompts.length})</span>
+              <span className="aha-inline-icon"><Icon name="clock" size={14} />待发送队列 ({queuedPrompts.length})</span>
               {queuedPrompts.length > 1 && (
                 <button
                   type="button"
@@ -830,7 +843,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <div key={item.id} className="aha-queue-item">
                   <span className="aha-queue-index">#{idx + 1}</span>
                   <span className="aha-queue-text" title={item.text}>
-                    {item.text}
+                    {item.text || '图片消息'}
+                    {!!item.attachments?.length && <span className="aha-queue-image-count"> · {item.attachments.length} 张图片</span>}
                   </span>
                   <div className="aha-queue-actions">
                     <button
@@ -891,7 +905,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         )}
 
-        <div className="aha-composer-box">
+        <div
+          className="aha-composer-box"
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+          }}
+          onDrop={(event) => {
+            if (!event.dataTransfer.files.length) return;
+            event.preventDefault();
+            if (supportsImages === false) { onToast('当前 Agent 未声明图片输入能力'); return; }
+            if (sending) return;
+            void images.addFiles(Array.from(event.dataTransfer.files));
+          }}
+          onPaste={(event) => {
+            const files = clipboardImages(event);
+            if (!files.length) return;
+            event.preventDefault();
+            if (supportsImages === false) { onToast('当前 Agent 未声明图片输入能力'); return; }
+            if (!sending) void images.addFiles(files);
+          }}
+        >
+          <ImageAttachments attachments={images.attachments} onRemove={sending || images.busy ? undefined : (id) => { void images.remove(id).catch(() => onToast('图片草稿保存失败，请重试')); }} />
+          {images.uploading && <div className="aha-attachment-status" role="status">正在上传图片 {images.progress}%</div>}
+          {images.error && <div className="aha-attachment-error" role="alert">{images.error}<button type="button" className="aha-btn aha-btn-ghost aha-btn-xs" disabled={images.busy} onClick={() => void images.retry().catch(() => undefined)}>重试保存</button></div>}
           <textarea
             ref={inputRef}
             className="aha-composer-input"
@@ -918,6 +954,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
           <div className="aha-composer-bar">
             <div className="aha-composer-left">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                hidden
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  event.target.value = '';
+                  void images.addFiles(files);
+                }}
+              />
+              <button
+                type="button"
+                className="aha-btn aha-btn-ghost aha-attachment-button"
+                aria-label="添加图片"
+                title={supportsImages === false ? '当前 Agent 未声明图片输入能力' : '添加图片，也可粘贴截图或拖入图片'}
+                disabled={sending || images.busy || supportsImages === false}
+                onClick={() => fileInputRef.current?.click()}
+              ><Icon name="attachment" size={18} /></button>
               <ModelPicker
                 agent={agent}
                 modelId={session.modelId}
@@ -954,13 +1010,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   >
                     {cancelling ? '停止中…' : isWaitingApproval ? '停止' : '停止生成'}
                   </button>
-                  {draft.trim().length > 0 && (
+                  {hasMessage && (
                     <>
                       <button
                         type="button"
                         className="aha-btn aha-btn-sm"
                         onClick={() => void handleSend('queue')}
-                        disabled={sending}
+                        disabled={sending || images.busy}
                         title="当前轮次完成后自动发送 (Enter)"
                       >
                         {sending ? '处理中…' : '排队 ↵'}
@@ -969,10 +1025,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         type="button"
                         className="aha-btn aha-btn-primary aha-btn-sm"
                         onClick={() => void handleSend('interrupt')}
-                        disabled={sending}
+                        disabled={sending || images.busy}
                         title="中断当前轮次并立即发送 (Ctrl+Enter)"
                       >
-                        ⚡ 插队
+                        插队
                       </button>
                     </>
                   )}
@@ -982,9 +1038,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   type="button"
                   className="aha-btn aha-btn-primary aha-btn-sm"
                   onClick={() => void handleSend('auto')}
-                  disabled={sending || !draft.trim()}
+                  disabled={sending || images.busy || !hasMessage}
                 >
-                  {sending ? '发送中…' : '发送 ↵'}
+                  {sending ? '发送中…' : <><Icon name="arrow" size={16} />发送</>}
                 </button>
               )}
             </div>

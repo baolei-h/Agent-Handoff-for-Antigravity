@@ -10,8 +10,9 @@ import { atomicWriteJson, daemonInfoPath, readJson } from './paths.ts';
 import { HttpError, type SessionManager } from './sessions.ts';
 import type { Updater } from './updater.ts';
 import { browseDir, gitDiff, gitStatus, listDir, makeDir, readFileContent } from './workspace.ts';
+import { APP_VERSION } from '../shared/types.ts';
 
-export const DAEMON_VERSION = '0.3.3';
+export const DAEMON_VERSION = APP_VERSION;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 export interface DaemonInfo {
@@ -236,6 +237,47 @@ export async function startDaemonServer(deps: {
       }
 
       // ---- sessions ----
+      if (method === 'POST' && pathname === '/api/attachments') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, { attachment: sessions.attachments.begin(body ?? {}) });
+        return;
+      }
+
+      const attachmentMatch = pathname.match(/^\/api\/attachments\/([^/]+)(?:\/(chunks|complete|preview))?$/);
+      if (attachmentMatch) {
+        const id = decodeSegment(attachmentMatch[1]);
+        const action = attachmentMatch[2];
+        if (method === 'PUT' && action === 'chunks') {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, sessions.attachments.append(id, body?.offset, body?.data));
+          return;
+        }
+        if (method === 'POST' && action === 'complete') {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, { attachment: sessions.attachments.complete(id, body?.preview) });
+          return;
+        }
+        if (method === 'GET' && action === 'preview') {
+          sendJson(res, 200, sessions.attachments.preview(id));
+          return;
+        }
+        if (method === 'GET' && !action) {
+          sendJson(res, 200, sessions.attachments.read(id, Number(url.searchParams.get('offset') ?? '0')));
+          return;
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/attachment-drafts') {
+        sendJson(res, 200, { attachments: sessions.getAttachmentDraft(url.searchParams.get('key') ?? '') });
+        return;
+      }
+      if (method === 'PUT' && pathname === '/api/attachment-drafts') {
+        const body = await readJsonBody(req);
+        if (typeof body?.key !== 'string') throw new HttpError(400, '草稿标识无效');
+        sendJson(res, 200, { attachments: sessions.setAttachmentDraft(body.key, body.attachmentIds) });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/sessions') {
         sendJson(res, 200, { sessions: sessions.listSessions() });
         return;
@@ -264,7 +306,7 @@ export async function startDaemonServer(deps: {
           body?.mode === 'queue' || body?.mode === 'interrupt'
             ? body.mode
             : 'auto';
-        const result = await sessions.sendPrompt(id, body?.text, mode);
+        const result = await sessions.sendPrompt(id, body?.text, mode, body?.attachmentIds);
         sendJson(res, 200, { ok: true, ...result });
         return;
       }

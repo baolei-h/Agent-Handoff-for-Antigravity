@@ -1,7 +1,7 @@
-import type { ApprovalOption, SlashCommand, StoredEvent } from '../../../shared/types.ts';
+import type { ApprovalOption, ImageAttachment, SlashCommand, StoredEvent } from '../../../shared/types.ts';
 
 export type TimelineItem =
-  | { kind: 'user'; key: string; text: string; ts: number }
+  | { kind: 'user'; key: string; text: string; ts: number; attachments?: ImageAttachment[] }
   | { kind: 'assistant'; key: string; text: string; ts: number }
   | {
       kind: 'thought_group';
@@ -67,7 +67,7 @@ export function deriveChatState(events: StoredEvent[]): DerivedChatState {
         activeThoughtGroupIdx = null;
         lastVisibleKind = 'none';
         thoughtIntervenedAfterAssistant = false;
-        items.push({ kind: 'user', key, text: ev.text, ts: stored.ts });
+        items.push({ kind: 'user', key, text: ev.text, ts: stored.ts, attachments: ev.attachments });
         break;
       }
 

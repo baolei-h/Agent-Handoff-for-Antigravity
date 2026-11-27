@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import type { ApprovalOption, ModelOption, SlashCommand } from '../../shared/types.ts';
+import { APP_VERSION } from '../../shared/types.ts';
 import {
   EFFORT_CONFIG_RE,
   groupModels,
@@ -15,6 +16,7 @@ import {
   RingBuffer,
   truncate,
   type Runner,
+  type PromptImage,
   type RunnerHooks,
   type SetModelOptions,
   type SetModelResult,
@@ -225,7 +227,7 @@ export class AcpRunner implements Runner {
       {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: 'aha', title: 'Agent Handoff in Antigravity', version: '0.3.3' },
+        clientInfo: { name: 'aha', title: 'Agent Handoff in Antigravity', version: APP_VERSION },
       },
       90_000,
     );
@@ -316,6 +318,7 @@ export class AcpRunner implements Runner {
       agentInfo: this.agentInfo,
       commands: this.commands,
       resumed,
+      supportsImages: this.agentCaps.promptCapabilities?.image === true,
     };
   }
 
@@ -396,10 +399,14 @@ export class AcpRunner implements Runner {
     };
   }
 
-  async prompt(text: string): Promise<void> {
+  async prompt(text: string, images: PromptImage[] = []): Promise<void> {
     if (!this.sessionId) throw new Error('session not started');
+    if (images.length && this.agentCaps.promptCapabilities?.image !== true) {
+      throw new Error('当前 Agent 未声明图片输入能力，请选择支持图片的 Agent。');
+    }
     try {
-      const res = await this.request('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text }] }, 0);
+      const prompt = [...(text ? [{ type: 'text', text }] : []), ...images];
+      const res = await this.request('session/prompt', { sessionId: this.sessionId, prompt }, 0);
       this.hooks.emit({ type: 'turn_done', stopReason: res?.stopReason });
     } catch (e) {
       this.hooks.emit({ type: 'error', message: (e as Error).message });

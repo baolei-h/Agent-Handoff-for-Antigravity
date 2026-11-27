@@ -19,6 +19,7 @@ import {
   statusLabel,
 } from '../lib/agents.ts';
 import type { CreateSessionInput, TransportMode } from '../lib/client.ts';
+import { Icon } from '../components/Icon.tsx';
 
 interface WorkbenchProps {
   agents: AgentDescriptor[];
@@ -95,8 +96,15 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   onToast,
 }) => {
   const [launcherMode, setLauncherMode] = useState<'new' | 'handoff'>('new');
-  const [rightOpen, setRightOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [rightOpen, setRightOpen] = useState(() => {
+    try { return localStorage.getItem('aha.rightPaneOpen') === 'true'; } catch { return false; }
+  });
   const [probingAll, setProbingAll] = useState(false);
+
+  useEffect(() => {
+    try { localStorage.setItem('aha.rightPaneOpen', String(rightOpen)); } catch {}
+  }, [rightOpen]);
 
   // Sidebar filtering & project grouping
   const [scope, setScope] = useState<'current' | 'all'>('current');
@@ -245,13 +253,14 @@ export const Workbench: React.FC<WorkbenchProps> = ({
         tabIndex={0}
         className={`aha-session-item ${isActive ? 'active' : ''} ${s.archived ? 'archived' : ''}`}
         onClick={() => {
-          if (!isRenaming) onSelectSession(s.id);
+          if (!isRenaming) { onSelectSession(s.id); setSidebarOpen(false); }
         }}
         onKeyDown={(e) => {
           if (isRenaming) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             onSelectSession(s.id);
+            setSidebarOpen(false);
           }
         }}
       >
@@ -399,14 +408,16 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   };
 
   return (
-    <div className={`aha-workbench ${rightOpen ? '' : 'right-collapsed'}`}>
+    <div className={`aha-workbench ${rightOpen ? '' : 'right-collapsed'} ${sidebarOpen ? 'sidebar-open' : ''}`}>
+      <button type="button" className="aha-btn aha-btn-ghost aha-sidebar-toggle" aria-label={sidebarOpen ? '收起会话列表' : '展开会话列表'} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen((open) => !open)}>☰</button>
+      {sidebarOpen && <button type="button" className="aha-sidebar-dismiss" aria-label="关闭会话列表" onClick={() => setSidebarOpen(false)} />}
       {/* Left Sidebar */}
       <aside className="aha-sidebar">
         <div className="aha-sidebar-head">
           <div className="aha-brand">
             <div className="aha-brand-title">
               <span className="aha-brand-logo">A</span>
-              <span>AHA Workbench</span>
+              <span>Agent Handoff</span>
             </div>
             <span
               className={`aha-pill ${
@@ -438,7 +449,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 onClick={onOpenFolderBrowser}
                 title="使用内置目录浏览器选择工作区"
               >
-                📁 浏览
+                <Icon name="folder" size={13} />浏览
               </button>
             </div>
             {workspaces.length > 0 ? (
@@ -489,6 +500,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               className="aha-btn aha-btn-primary aha-btn-sm"
               onClick={() => {
                 setLauncherMode('new');
+                setSidebarOpen(false);
                 onSelectSession(null);
               }}
             >
@@ -499,12 +511,13 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               className="aha-btn aha-btn-sm"
               onClick={() => {
                 setLauncherMode('handoff');
+                setSidebarOpen(false);
                 onSelectSession(null);
                 void onRefreshNative();
               }}
               title="从 Antigravity 原生对话生成接力上下文"
             >
-              ⚡ 接力
+              接力
             </button>
           </div>
 
@@ -704,6 +717,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
       <main className="aha-center">
         {activeSession ? (
           <ChatView
+            key={activeSession.id}
             session={activeSession}
             agent={activeAgent}
             events={eventsBySession[activeSession.id] ?? []}
@@ -723,7 +737,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             <div className="aha-chat-header">
-              <div className="aha-chat-title">工作台启动器</div>
+              <div className="aha-chat-title">Agent Handoff</div>
               <button
                 type="button"
                 className="aha-btn aha-btn-sm"

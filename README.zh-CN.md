@@ -2,27 +2,38 @@
 
 [English](./README.md) | **简体中文**
 
-> **版本**：`v0.3.0` · **仓库地址**：[https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
+> **版本**：`v0.3.4` · **仓库地址**：[https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
 
-AHA 是一个运行在 **Antigravity** 里的 AionUi 风格多 Agent 工作台插件。你可以在 Antigravity 内同时运行多个本地编码 Agent CLI（内置 5 个 + 任意自定义 ACP Agent），当 Antigravity 额度用尽、或想换个 Agent 再看一眼时，一键把**原生 Antigravity 对话**（自动生成本地摘要、涉及文件、`git status`）接力给其他 CLI 继续干活。
+AHA 是一个运行在 **Antigravity** 里的多 Agent 工作台插件。你可以在 Antigravity 内同时运行多个本地编码 Agent CLI（内置 5 个 + 任意自定义 ACP Agent），当 Antigravity 额度用尽、或想换个 Agent 再看一眼时，一键把**原生 Antigravity 对话**（自动生成本地摘要、涉及文件、`git status`）接力给其他 CLI 继续干活。
+
+## v0.3.4 更新
+
+- 简洁的中性色界面，支持浅色和深色主题。右侧文件面板首次默认收起，后续记住展开状态。窄窗口提供可展开的会话侧栏。
+- 支持选择图片、粘贴截图和拖入图片，覆盖新建对话、接力与会话内发送。每条消息最多 5 张，每张最多 10 MiB，格式包括 PNG、JPEG、WebP 和 GIF。
+- 原图保存在 AHA 数据目录，缩略图供界面预览，点击可查看或保存原图。图片随草稿、历史记录和待发队列持久保存，支持排队、插队和休眠后恢复。
+- ACP 根据实际握手声明的图片能力发送原生图片内容块，Claude Code 使用 stream-json 图片内容块。模型拒绝图片时保留消息并暂停自动重试。具体可接受的图片大小和格式还受当前 CLI、模型与服务端限制。
+- 不支持原生会话恢复时，唤醒摘要保留图片引用。支持图片输入的 Agent 还会重新收到最近对话中的图片，连同当前消息最多附带 5 张。
+- `npm run verify:images` 使用隔离临时目录验证分块上传、原始字节、图片队列、失败保留、重启恢复和两种协议格式。
 
 ## 界面预览
 
-**1. Antigravity 内的全屏工作台**：三栏布局——按项目分组的会话侧栏、实时对话流、会话内「模型 + 思考强度」切换（例如 `DeepSeek-V4.1-Flash` · `Low / High / Max`），以及右侧的 文件 / 变更 / 预览 面板。
+工作台与 Agent 选择器截图使用 v0.3.4 的隔离示例会话和模拟 Agent，展示界面与图片交互。
+
+**1. 工作台与图片消息** 展示会话侧栏、图片预览、折叠思考过程、模型选择和输入区域。右侧文件面板可按需展开。
 
 ![AHA 工作台总览](./docs/images/workbench-overview.png)
 
-**2. 从 Antigravity 原生对话接力**：支持「当前项目 / 全部项目」筛选与搜索，展示项目名、对话轮数、更新时间与 `Quota Exhausted`（额度耗尽）标记；默认隐藏 0 轮空对话，勾选「显示空对话」即可查看。
+**2. 从 Antigravity 原生对话接力（早期版本截图）** 支持「当前项目 / 全部项目」筛选与搜索，展示项目名、对话轮数、更新时间与 `Quota Exhausted`（额度耗尽）标记，默认隐藏 0 轮空对话，勾选「显示空对话」即可查看。
 
 ![从 Antigravity 原生对话接力](./docs/images/native-handoff.png)
 
-**3. 多 CLI Agent 启动器**：Claude Code、Codex、CodeBuddy、Hermes Agent、Pi（以及任何自定义 ACP Agent），按 Agent 选择模型与思考强度（默认「跟随 Agent / Magpie 默认」），并可选择权限模式。
+**3. 新建对话** 选择工作目录、Agent、模型与权限，输入消息或添加图片。示例使用自定义 ACP Agent。
 
 ![CLI Agent、模型与权限选择](./docs/images/agent-picker.png)
 
 ## 核心功能
 
-- **全屏工作台（`open_workbench`）**：AionUi 风格三栏界面——按项目分组的会话侧栏、实时流式对话（Markdown、可折叠思考过程、工具调用卡片、交互式权限审批、`@文件` 引用、`/` 斜杠命令），右侧可折叠面板含 文件树、Git 变更、预览（代码、渲染后的 Markdown、Git Diff、图片），并支持一键 **在 Antigravity 中打开**。
+- **全屏工作台（`open_workbench`）**：按项目分组的会话侧栏、实时流式对话（Markdown、可折叠思考过程、工具调用卡片、交互式权限审批、`@文件` 引用、`/` 斜杠命令），右侧可折叠面板含 文件树、Git 变更、预览（代码、渲染后的 Markdown、Git Diff、图片），并支持一键 **在 Antigravity 中打开**。
 - **同模型聚合 + 思考强度 + 智能模型选择器**：
   - 自动把平铺的思考强度变体（如 `model[low]` / `model[high]`、`model:effort`、ACP `_meta.effortOptions` 与 `configOptions`，包括 CodeBuddy 的 `thought_level` 以及 Claude 的 `low / medium / high / max`）合并为同一个基础模型，并提供分段式 **思考强度** 选择。
   - 弹出式模型选择器支持实时搜索、**收藏**（`★`）、**最近使用**，且「跟随 Agent / Magpie 默认」始终置顶。
@@ -96,6 +107,7 @@ npm run verify
 | `npm run build:ui` | 通过 Vite 构建自包含的 `dist/workbench.html` 与 `dist/aux.html` |
 | `npm run build:server` | 通过 esbuild 打包 `dist/daemon.mjs`、`dist/mcp.mjs`、`dist/hook.mjs` |
 | `npm run build` | 依次运行 `build:ui` 与 `build:server` |
+| `npm run verify:images` | 在隔离临时目录验证图片上传、持久化、队列、唤醒和 CLI 图片协议，无需真实模型请求 |
 | `npm run deploy:plugin` | 将插件清单、UI 包、`install-meta.json` 与守护进程 sidecar 同步到 `~/.gemini/config/plugins/agent-handoff` |
 | `npm run release` | 完整 `build` + `deploy:plugin` |
 | `npm run verify` | 运行 `scripts/verify-all.mjs`（加 `-- --skip-smoke` 可跳过真实 CLI 冒烟测试） |

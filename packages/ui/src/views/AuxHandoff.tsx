@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentDescriptor,
   AgentId,
@@ -14,6 +14,9 @@ import { composeHandoffPrompt, HandoffPanel } from '../components/HandoffPanel.t
 import { ModelPicker } from '../components/ModelPicker.tsx';
 import { agentVisual, PERMISSION_MODES, statusLabel } from '../lib/agents.ts';
 import { ahaClient, type CreateSessionInput, type TransportMode } from '../lib/client.ts';
+import { clipboardImages, useImageDraft } from '../lib/images.ts';
+import { ImageAttachments } from '../components/ImageAttachments.tsx';
+import { Icon } from '../components/Icon.tsx';
 
 interface AuxHandoffProps {
   agents: AgentDescriptor[];
@@ -84,6 +87,8 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
   const [briefData, setBriefData] = useState<HandoffBrief | null>(null);
   const [contextText, setContextText] = useState('');
   const [launching, setLaunching] = useState(false);
+  const images = useImageDraft('__handoff_next__');
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!agents.some((a) => a.id === agentId && a.installed)) {
@@ -141,6 +146,7 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
   const nextStep = draftsByKey['__handoff_next__'] ?? '';
 
   const handleLaunch = async () => {
+    if (launching || images.busy) return;
     const cwd = selectedCwd.trim();
     if (!cwd) {
       onToast('请填写工作区目录');
@@ -166,8 +172,10 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
         permissionMode,
         title: briefData ? `接力: ${briefData.title}` : undefined,
         initialPrompt,
+        attachmentIds: images.attachments.map((image) => image.id),
         sourceNativeConversationId: selectedNativeId ?? undefined,
       });
+      if (images.attachments.length) void images.clear().catch(() => onToast('会话已创建，图片草稿清理失败'));
       onDraftChange('__handoff_next__', '');
       setTab('chat');
     } finally {
@@ -238,7 +246,23 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
       </div>
 
       {tab === 'handoff' ? (
-        <div className="aha-aux-body">
+        <div
+          className="aha-aux-body"
+          onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+          onDrop={(event) => {
+            if (!event.dataTransfer.files.length) return;
+            event.preventDefault();
+            if (currentAgent?.supportsImages === false) { onToast('当前 Agent 未声明图片输入能力'); return; }
+            if (!launching) void images.addFiles(Array.from(event.dataTransfer.files));
+          }}
+          onPaste={(event) => {
+            const files = clipboardImages(event);
+            if (!files.length) return;
+            event.preventDefault();
+            if (currentAgent?.supportsImages === false) { onToast('当前 Agent 未声明图片输入能力'); return; }
+            if (!launching) void images.addFiles(files);
+          }}
+        >
           {/* Redesigned Handoff Source List + Collapsible Context Preview + Next Step */}
           <HandoffPanel
             nativeSessions={nativeSessions}
@@ -322,11 +346,22 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
             </div>
           </div>
 
+          <div className="aha-new-attachments">
+            <ImageAttachments attachments={images.attachments} onRemove={launching || images.busy ? undefined : (id) => { void images.remove(id).catch(() => onToast('图片草稿保存失败')); }} />
+            <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => {
+              const files = Array.from(event.target.files ?? []);
+              event.target.value = '';
+              void images.addFiles(files);
+            }} />
+            <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" disabled={launching || images.busy || currentAgent?.supportsImages === false} onClick={() => fileInputRef.current?.click()}><Icon name="attachment" />添加图片</button>
+            {images.uploading && <span role="status" className="aha-attachment-status">正在上传 {images.progress}%</span>}
+            {images.error && <span role="alert" className="aha-attachment-error">{images.error}<button type="button" className="aha-btn aha-btn-ghost aha-btn-xs" disabled={images.busy} onClick={() => void images.retry().catch(() => undefined)}>重试保存</button></span>}
+          </div>
           <button
             type="button"
             className="aha-btn aha-btn-primary"
             style={{ width: '100%', padding: '8px 12px', flexShrink: 0 }}
-            disabled={launching || briefLoading || !currentAgent?.installed}
+            disabled={launching || images.busy || briefLoading || !currentAgent?.installed || (images.attachments.length > 0 && currentAgent.supportsImages === false)}
             onClick={() => void handleLaunch()}
           >
             {launching ? '正在启动接力会话…' : '新建接力会话并开始'}
@@ -372,6 +407,7 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
 
           {activeSession ? (
             <ChatView
+              key={activeSession.id}
               session={activeSession}
               agent={activeAgent}
               events={eventsBySession[activeSession.id] ?? []}

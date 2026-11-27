@@ -31,6 +31,7 @@ function pathToFileUrlHref(p) {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
+const APP_VERSION = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
 const DIST_DIR = path.join(REPO_ROOT, 'dist');
 const SKIP_SMOKE = process.argv.includes('--skip-smoke') || process.env.AHA_SKIP_SMOKE === '1';
 const SMOKE_TIMEOUT_MS = Number(process.env.AHA_SMOKE_TIMEOUT_MS || 60_000);
@@ -605,7 +606,7 @@ async function main() {
       assert.equal(statusRes.status, 200, `GET /api/update/status returned ${statusRes.status}`);
       const upd = statusRes.json?.update;
       assert.ok(upd && typeof upd === 'object', 'GET /api/update/status missing update payload');
-      assert.equal(upd.currentVersion, '0.3.3', `Expected currentVersion="0.3.3", got "${upd.currentVersion}"`);
+      assert.equal(upd.currentVersion, APP_VERSION, `Expected currentVersion="${APP_VERSION}", got "${upd.currentVersion}"`);
       assert.ok(
         typeof upd.repoUrl === 'string' && upd.repoUrl.includes('baolei-h/Agent-Handoff-for-Antigravity'),
         `Unexpected repoUrl: ${upd.repoUrl}`,
@@ -1904,7 +1905,7 @@ rl.on('line', (line) => {
       const init = await mcp.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'aha-verify', version: '0.3.3' },
+        clientInfo: { name: 'aha-verify', version: APP_VERSION },
       });
       assert.ok(init?.serverInfo?.name, 'MCP initialize missing serverInfo.name');
       mcp.notify('notifications/initialized', {});

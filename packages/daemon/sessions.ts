@@ -5,6 +5,7 @@ import path from 'node:path';
 import type {
   AgentDescriptor,
   Bootstrap,
+  ImageAttachment,
   ModelPrefs,
   PermissionMode,
   ProcessSettings,
@@ -16,6 +17,8 @@ import type {
   StreamEvent,
   UpdateStatus,
 } from '../shared/types.ts';
+import { MAX_IMAGES_PER_PROMPT } from '../shared/types.ts';
+import { AttachmentStore } from './attachments.ts';
 import type { Store } from './db.ts';
 import type { Discovery } from './discovery.ts';
 import { listNativeSessions } from './handoff.ts';
@@ -44,6 +47,7 @@ export interface CreateSessionInput {
   permissionMode?: PermissionMode;
   title?: string;
   initialPrompt?: string;
+  attachmentIds?: string[];
   sourceNativeConversationId?: string;
 }
 
@@ -110,6 +114,7 @@ export class HttpError extends Error {
 }
 
 export class SessionManager {
+  readonly attachments = new AttachmentStore();
   private cursor = 0;
   private ring: BusMessage[] = [];
   private wsSubscribers = new Set<(msg: BusMessage) => void>();
@@ -119,10 +124,13 @@ export class SessionManager {
   private startPromises = new Map<string, Promise<Runner>>();
   private runningTurns = new Set<string>();
   private manualCancelSessions = new Set<string>();
+  private cancelVersions = new Map<string, number>();
   private interruptCancelSessions = new Set<string>();
   private lastActivityAt = new Map<string, number>();
   private pendingCarryoverSummary = new Map<string, string>();
   private idleTimer?: NodeJS.Timeout;
+  private lastAttachmentSweepAt = 0;
+  private disposed = false;
 
   constructor(
     private readonly store: Store,
@@ -149,6 +157,10 @@ export class SessionManager {
         const mins = this.getProcessSettings().idleTimeoutMinutes;
         if (mins > 0) {
           this.releaseIdleSessions({ minIdleMs: mins * 60_000, reason: 'idle' });
+        }
+        if (Date.now() - this.lastAttachmentSweepAt > 60 * 60_000) {
+          this.pruneAttachments();
+          this.lastAttachmentSweepAt = Date.now();
         }
       } catch {
         /* ignore sweep error */
@@ -237,6 +249,7 @@ export class SessionManager {
   }
 
   private emitEvent(sessionId: string, event: StreamEvent): void {
+    if (this.disposed) return;
     this.lastActivityAt.set(sessionId, Date.now());
     const { seq, offset } = this.store.appendEvent(sessionId, event);
     const ts = Date.now();
@@ -245,6 +258,7 @@ export class SessionManager {
   }
 
   private updateSession(sessionId: string, patch: Partial<SessionRecord>): SessionRecord | undefined {
+    if (this.disposed) return undefined;
     const cur = this.store.getSession(sessionId);
     if (!cur) return undefined;
     const { runnerAlive: _ignoredCur, ...cleanCur } = cur;
@@ -425,12 +439,48 @@ export class SessionManager {
     };
   }
 
+  getAttachmentDraft(key: string): ImageAttachment[] {
+    const drafts = this.store.getKv<Record<string, string[]>>('attachment_drafts', {});
+    return (drafts[key] ?? []).flatMap((id) => {
+      try {
+        return [this.attachments.get(id)];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  setAttachmentDraft(key: string, ids: unknown): ImageAttachment[] {
+    if (!key || key.length > 200) throw new HttpError(400, '草稿标识无效');
+    const attachments = this.attachments.resolve(ids);
+    const drafts = this.store.getKv<Record<string, string[]>>('attachment_drafts', {});
+    if (attachments.length) drafts[key] = attachments.map((image) => image.id);
+    else delete drafts[key];
+    this.store.setKv('attachment_drafts', drafts);
+    return attachments;
+  }
+
+  private pruneAttachments(): void {
+    const drafts = this.store.getKv<Record<string, string[]>>('attachment_drafts', {});
+    const referenced = new Set(Object.values(drafts).flat());
+    for (const session of this.store.listSessions()) {
+      for (const prompt of session.queuedPrompts ?? []) {
+        for (const image of prompt.attachments ?? []) referenced.add(image.id);
+      }
+      for (const item of this.store.listEvents(session.id, 0)) {
+        if (item.event.type !== 'turn_start') continue;
+        for (const image of item.event.attachments ?? []) referenced.add(image.id);
+      }
+    }
+    this.attachments.prune(referenced);
+  }
+
   private buildLocalCarryoverSummary(sessionId: string): string | null {
     const session = this.store.getSession(sessionId);
     if (!session) return null;
     const events = this.store.listEvents(sessionId, 0);
-    const turns: Array<{ user: string; assistant: string; tools: string[] }> = [];
-    let curTurn: { user: string; assistant: string; tools: string[] } | null = null;
+    const turns: Array<{ user: string; assistant: string; tools: string[]; images: ImageAttachment[] }> = [];
+    let curTurn: { user: string; assistant: string; tools: string[]; images: ImageAttachment[] } | null = null;
 
     for (const item of events) {
       const ev = item.event;
@@ -438,7 +488,7 @@ export class SessionManager {
         if (curTurn && (curTurn.assistant.trim() || curTurn.tools.length > 0)) {
           turns.push(curTurn);
         }
-        curTurn = { user: ev.text.trim(), assistant: '', tools: [] };
+        curTurn = { user: ev.text.trim(), assistant: '', tools: [], images: ev.attachments ?? [] };
       } else if (ev.type === 'text_delta' && curTurn) {
         curTurn.assistant += ev.text;
       } else if (ev.type === 'tool_start' && curTurn) {
@@ -466,6 +516,9 @@ export class SessionManager {
 
     recent.forEach((t, idx) => {
       lines.push(`${idx + 1}. 用户: ${clip(t.user, 280)}`);
+      for (const image of t.images) {
+        lines.push(`   图片附件: ${image.name} (${this.attachments.localPath(image.id)})`);
+      }
       if (t.tools.length) {
         lines.push(`   调用工具: ${t.tools.join(', ')}`);
       }
@@ -482,11 +535,12 @@ export class SessionManager {
   // ---- runner lifecycle ----
 
   private startRunner(sessionId: string): Promise<Runner> {
-    const existing = this.runners.get(sessionId);
-    if (existing?.alive) return Promise.resolve(existing);
-
+    if (this.disposed) return Promise.reject(new Error('Daemon is shutting down'));
     const inflight = this.startPromises.get(sessionId);
     if (inflight) return inflight;
+
+    const existing = this.runners.get(sessionId);
+    if (existing?.alive) return Promise.resolve(existing);
 
     const p = (async () => {
       const session = this.store.getSession(sessionId);
@@ -498,7 +552,8 @@ export class SessionManager {
       let runner!: Runner;
       runner = this.discovery.createRunner(session.agentId, {
         emit: (ev) => {
-          if (!this.store.getSession(sessionId)) return;
+          if (this.disposed || !this.store.getSession(sessionId)) return;
+          if (ev.type === 'error') this.updateSession(sessionId, { lastError: ev.message });
           if (ev.type === 'approval_request') {
             this.updateSession(sessionId, { status: 'waiting_approval' });
             this.emitEvent(sessionId, ev);
@@ -526,6 +581,7 @@ export class SessionManager {
           });
         },
         onExit: (code, stderrTail) => {
+          if (this.disposed) return;
           if (this.runners.get(sessionId) !== runner) return;
           this.runners.delete(sessionId);
           const cur = this.store.getSession(sessionId);
@@ -554,6 +610,7 @@ export class SessionManager {
           permissionMode: session.permissionMode,
           resumeId: session.externalSessionId,
         });
+        if (this.disposed) throw new Error('Daemon is shutting down');
 
         // Session might have been deleted while starting.
         if (!this.store.getSession(sessionId)) {
@@ -567,6 +624,7 @@ export class SessionManager {
         this.lastActivityAt.set(sessionId, Date.now());
         this.updateSession(sessionId, {
           externalSessionId: info.externalSessionId ?? latest.externalSessionId,
+          supportsImages: info.supportsImages,
           effectiveModel: info.currentModelId ?? latest.effectiveModel,
           ...(effectiveEffort !== undefined ? { effectiveEffort } : {}),
           status: 'ready',
@@ -676,6 +734,7 @@ export class SessionManager {
   }
 
   private async flushPendingModel(sessionId: string): Promise<void> {
+    if (this.disposed) return;
     if (this.runningTurns.has(sessionId) || this.startPromises.has(sessionId)) return;
     const latest = this.store.getSession(sessionId);
     if (!latest?.pendingModelId) return;
@@ -683,6 +742,7 @@ export class SessionManager {
     try {
       await this.applyModelChange(sessionId, pendingModelId, pendingEffort);
     } catch (e) {
+      if (this.disposed) return;
       const msg = (e as Error).message || String(e);
       if (this.store.getSession(sessionId)) {
         this.updateSession(sessionId, { pendingModelId: undefined, pendingEffort: undefined });
@@ -781,6 +841,7 @@ export class SessionManager {
       typeof input.effort === 'string' && input.effort.trim() ? input.effort.trim() : parsedModel.effort;
 
     const initialPrompt = typeof input.initialPrompt === 'string' ? input.initialPrompt.trim() : '';
+    const attachments = this.attachments.resolve(input.attachmentIds);
     const title =
       typeof input.title === 'string' && input.title.trim()
         ? input.title.trim().slice(0, 120)
@@ -807,12 +868,18 @@ export class SessionManager {
     this.cursor += 1;
     this.publish({ cursor: this.cursor, sessionId: rec.id, patch: rec });
 
-    if (initialPrompt) {
-      void this.sendPrompt(rec.id, initialPrompt);
+    if (initialPrompt || attachments.length) {
+      void this.sendPrompt(rec.id, initialPrompt, 'auto', attachments.map((image) => image.id)).catch((error) => {
+        if (this.disposed || !this.store.getSession(rec.id)) return;
+        this.emitEvent(rec.id, { type: 'error', message: (error as Error).message });
+        this.updateSession(rec.id, { lastError: (error as Error).message });
+        this.retainFailedImages(rec.id, initialPrompt, attachments);
+      });
     } else {
       void this.startRunner(rec.id)
         .then(() => this.flushPendingModel(rec.id))
         .catch((e) => {
+          if (this.disposed) return;
           const msg = (e as Error).message || String(e);
           if (this.store.getSession(rec.id)) {
             this.emitEvent(rec.id, { type: 'error', message: msg });
@@ -833,26 +900,44 @@ export class SessionManager {
     );
   }
 
-  private startTurn(sessionId: string, promptText: string): void {
+  private startTurn(sessionId: string, promptText: string, attachments: ImageAttachment[] = []): void {
     this.runningTurns.add(sessionId);
     this.manualCancelSessions.delete(sessionId);
     const turnId = randomUUID();
-    this.emitEvent(sessionId, { type: 'turn_start', turnId, text: promptText });
+    this.emitEvent(sessionId, { type: 'turn_start', turnId, text: promptText, ...(attachments.length ? { attachments } : {}) });
 
     void (async () => {
       try {
         const runner = await this.startRunner(sessionId);
-        if (!this.store.getSession(sessionId)) return;
+        if (this.disposed || !this.store.getSession(sessionId)) return;
+        if (this.manualCancelSessions.has(sessionId)) {
+          this.emitEvent(sessionId, { type: 'turn_done', stopReason: 'cancelled' });
+          return;
+        }
 
         this.lastActivityAt.set(sessionId, Date.now());
         this.updateSession(sessionId, { status: 'running', lastError: undefined });
         this.emitEvent(sessionId, { type: 'status', status: 'running' });
 
         const carryover = this.pendingCarryoverSummary.get(sessionId);
-        if (carryover) this.pendingCarryoverSummary.delete(sessionId);
         const promptPayload = carryover ? `${carryover}\n${promptText}` : promptText;
+        let promptAttachments = attachments;
+        if (carryover && this.store.getSession(sessionId)?.supportsImages) {
+          const previous = this.store.listEvents(sessionId, 0)
+            .filter((item) => item.event.type === 'turn_start' && item.event.turnId !== turnId)
+            .slice(-MAX_CARRYOVER_TURNS)
+            .flatMap((item) => item.event.type === 'turn_start' ? item.event.attachments ?? [] : []);
+          const currentIds = new Set(attachments.map((image) => image.id));
+          const unique = new Map([...previous.filter((image) => !currentIds.has(image.id)), ...attachments].map((image) => [image.id, image]));
+          promptAttachments = [...unique.values()].slice(-MAX_IMAGES_PER_PROMPT);
+        }
 
-        await runner.prompt(promptPayload);
+        await runner.prompt(promptPayload, promptAttachments.map((image) => this.attachments.image(image.id)));
+        if (this.disposed) return;
+        if (attachments.length && this.store.getSession(sessionId)?.lastError) {
+          this.retainFailedImages(sessionId, promptText, attachments);
+        }
+        if (carryover && !this.store.getSession(sessionId)?.lastError) this.pendingCarryoverSummary.delete(sessionId);
 
         if (this.store.getSession(sessionId)) {
           this.lastActivityAt.set(sessionId, Date.now());
@@ -861,8 +946,10 @@ export class SessionManager {
           this.emitEvent(sessionId, { type: 'status', status: nextStatus });
         }
       } catch (e) {
+        if (this.disposed) return;
         const msg = (e as Error).message || String(e);
         if (this.store.getSession(sessionId)) {
+          if (attachments.length) this.retainFailedImages(sessionId, promptText, attachments);
           this.emitEvent(sessionId, { type: 'error', message: msg });
           this.emitEvent(sessionId, { type: 'turn_done', stopReason: 'error' });
           const r = this.runners.get(sessionId);
@@ -871,15 +958,17 @@ export class SessionManager {
           this.emitEvent(sessionId, { type: 'status', status: nextStatus });
         }
       } finally {
+        if (this.disposed) return;
         const wasManualCancel = this.manualCancelSessions.delete(sessionId);
         const wasInterruptCancel = this.interruptCancelSessions.delete(sessionId);
         if (wasInterruptCancel && !wasManualCancel) {
           // Allow ACP servers (e.g. codebuddy --acp) to finish tearing down internal abort state after session/cancel.
           await new Promise((r) => setTimeout(r, 750));
         }
+        if (this.disposed) return;
         this.runningTurns.delete(sessionId);
         await this.flushPendingModel(sessionId);
-        if (!wasManualCancel && !this.manualCancelSessions.has(sessionId) && this.store.getSession(sessionId)) {
+        if (!this.disposed && !wasManualCancel && !this.manualCancelSessions.has(sessionId) && this.store.getSession(sessionId)) {
           this.flushNextQueuedPrompt(sessionId);
         }
       }
@@ -887,22 +976,44 @@ export class SessionManager {
   }
 
   private flushNextQueuedPrompt(sessionId: string): void {
+    if (this.disposed) return;
     if (this.runningTurns.has(sessionId)) return;
     const latest = this.store.getSession(sessionId);
     if (!latest?.queuedPrompts?.length) return;
     const [next, ...rest] = latest.queuedPrompts;
     this.updateSession(sessionId, { queuedPrompts: rest.length ? rest : undefined });
-    this.startTurn(sessionId, next.text);
+    this.startTurn(sessionId, next.text, next.attachments);
   }
 
-  async sendPrompt(sessionId: string, text: string, mode: PromptMode = 'auto'): Promise<SendPromptResult> {
+  private retainFailedImages(sessionId: string, text: string, attachments: ImageAttachment[]): void {
     const session = this.store.getSession(sessionId);
+    if (!session) return;
+    this.manualCancelSessions.add(sessionId);
+    this.updateSession(sessionId, {
+      queuedPrompts: [{ id: randomUUID(), text, attachments, createdAt: Date.now() }, ...(session.queuedPrompts ?? [])],
+    });
+  }
+
+  async sendPrompt(sessionId: string, text: string, mode: PromptMode = 'auto', attachmentIds?: unknown): Promise<SendPromptResult> {
+    let session = this.store.getSession(sessionId);
     if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
     const promptText = typeof text === 'string' ? text.trim() : '';
-    if (!promptText) throw new HttpError(400, 'Prompt text cannot be empty');
+    const attachments = this.attachments.resolve(attachmentIds);
+    if (!promptText && !attachments.length) throw new HttpError(400, '请输入消息或添加图片');
+    if (attachments.length) {
+      const cancelVersion = this.cancelVersions.get(sessionId) ?? 0;
+      await this.startRunner(sessionId);
+      if (this.disposed) throw new Error('Daemon is shutting down');
+      if ((this.cancelVersions.get(sessionId) ?? 0) !== cancelVersion) {
+        throw new HttpError(409, '发送已取消，图片仍保留在草稿中');
+      }
+      session = this.store.getSession(sessionId);
+      if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+      if (session.supportsImages !== true) throw new HttpError(400, '当前 Agent 未声明图片输入能力，请选择支持图片的 Agent。');
+    }
 
     if (!this.isTurnActive(sessionId, session)) {
-      this.startTurn(sessionId, promptText);
+      this.startTurn(sessionId, promptText, attachments);
       return {
         status: 'sent',
         session: this.store.getSession(sessionId) ?? session,
@@ -917,6 +1028,7 @@ export class SessionManager {
     const item: QueuedPrompt = {
       id: randomUUID(),
       text: promptText,
+      ...(attachments.length ? { attachments } : {}),
       createdAt: Date.now(),
     };
 
@@ -971,7 +1083,7 @@ export class SessionManager {
 
     if (!this.isTurnActive(sessionId, session)) {
       const updated = this.updateSession(sessionId, { queuedPrompts: rest.length ? rest : undefined })!;
-      this.startTurn(sessionId, item.text);
+      this.startTurn(sessionId, item.text, item.attachments);
       return {
         status: 'sent',
         session: this.store.getSession(sessionId) ?? updated,
@@ -999,6 +1111,7 @@ export class SessionManager {
       this.manualCancelSessions.delete(sessionId);
       this.interruptCancelSessions.add(sessionId);
     } else {
+      this.cancelVersions.set(sessionId, (this.cancelVersions.get(sessionId) ?? 0) + 1);
       this.interruptCancelSessions.delete(sessionId);
       this.manualCancelSessions.add(sessionId);
     }
@@ -1133,6 +1246,7 @@ export class SessionManager {
     this.startPromises.delete(sessionId);
     this.runningTurns.delete(sessionId);
     this.manualCancelSessions.delete(sessionId);
+    this.cancelVersions.delete(sessionId);
     this.interruptCancelSessions.delete(sessionId);
     this.lastActivityAt.delete(sessionId);
     this.pendingCarryoverSummary.delete(sessionId);
@@ -1142,9 +1256,11 @@ export class SessionManager {
       delete drafts[sessionId];
       this.store.setKv('drafts', drafts);
     }
+    this.setAttachmentDraft(sessionId, []);
   }
 
   disposeAll(): void {
+    this.disposed = true;
     if (this.idleTimer) {
       clearInterval(this.idleTimer);
       this.idleTimer = undefined;
@@ -1160,6 +1276,7 @@ export class SessionManager {
     this.startPromises.clear();
     this.runningTurns.clear();
     this.manualCancelSessions.clear();
+    this.cancelVersions.clear();
     this.interruptCancelSessions.clear();
     this.lastActivityAt.clear();
     this.pendingCarryoverSummary.clear();

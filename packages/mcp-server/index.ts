@@ -12,8 +12,9 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { daemonInfoPath, readJson } from '../daemon/paths.ts';
 import type { DaemonInfo } from '../daemon/server.ts';
+import { APP_VERSION } from '../shared/types.ts';
 
-const VERSION = '0.3.3';
+const VERSION = APP_VERSION;
 const WORKBENCH_URI = 'ui://aha/workbench.html';
 const AUX_URI = 'ui://aha/aux.html';
 const MCP_APP_MIME = 'text/html;profile=mcp-app';
@@ -156,7 +157,7 @@ function resourceMeta(port?: number) {
   return {
     ui: {
       prefersBorder: false,
-      ...(connectDomains.length ? { csp: { connectDomains } } : {}),
+      csp: { connectDomains, resourceDomains: ['data:', 'blob:'] },
     },
   };
 }

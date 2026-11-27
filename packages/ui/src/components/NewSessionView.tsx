@@ -11,6 +11,9 @@ import { agentVisual, PERMISSION_MODES } from '../lib/agents.ts';
 import { ahaClient, type CreateSessionInput } from '../lib/client.ts';
 import { composeHandoffPrompt, HandoffPanel } from './HandoffPanel.tsx';
 import { ModelPicker } from './ModelPicker.tsx';
+import { clipboardImages, useImageDraft } from '../lib/images.ts';
+import { ImageAttachments } from './ImageAttachments.tsx';
+import { Icon } from './Icon.tsx';
 
 interface NewSessionViewProps {
   mode: 'new' | 'handoff';
@@ -64,6 +67,8 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask');
   const [title, setTitle] = useState('');
   const [creating, setCreating] = useState(false);
+  const images = useImageDraft(mode === 'new' ? '__new__' : '__handoff_next__');
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Handoff state
   const [selectedNativeId, setSelectedNativeId] = useState<string | null>(null);
@@ -114,6 +119,7 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creating || images.busy) return;
     const cwd = selectedCwd.trim();
     if (!cwd) {
       onToast('请先指定有效的工作区路径');
@@ -144,8 +150,10 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
         permissionMode,
         title: title.trim() || undefined,
         initialPrompt: initialPrompt || undefined,
+        attachmentIds: images.attachments.map((image) => image.id),
         sourceNativeConversationId: mode === 'handoff' ? selectedNativeId ?? undefined : undefined,
       });
+      if (images.attachments.length) void images.clear().catch(() => onToast('会话已创建，图片草稿清理失败'));
       if (mode === 'handoff') {
         onHandoffNextDraftChange('');
       } else {
@@ -163,15 +171,29 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
   );
 
   return (
-    <form className="aha-launcher" onSubmit={(e) => void handleSubmit(e)}>
+    <form
+      className="aha-launcher"
+      onSubmit={(event) => void handleSubmit(event)}
+      onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        if (currentAgent?.supportsImages === false) { onToast('当前 Agent 未声明图片输入能力'); return; }
+        if (!creating) void images.addFiles(Array.from(event.dataTransfer.files));
+      }}
+      onPaste={(event) => {
+        const files = clipboardImages(event);
+        if (!files.length) return;
+        event.preventDefault();
+        if (currentAgent?.supportsImages === false) { onToast('当前 Agent 未声明图片输入能力'); return; }
+        if (!creating) void images.addFiles(files);
+      }}
+    >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div>
           <h2 style={{ margin: 0, fontSize: 17, fontWeight: 650 }}>
-            {mode === 'handoff' ? '从 Antigravity 原生对话接力' : '启动新的多 Agent 会话'}
+            {mode === 'handoff' ? '从 Antigravity 接力' : '新建对话'}
           </h2>
-          <div style={{ fontSize: 12, color: 'var(--aha-fg-3)', marginTop: 2 }}>
-            单会话固定绑定一个 CLI Agent，零干扰 Magpie / 本地 CLI 配置
-          </div>
         </div>
 
         <div className="aha-tabs">
@@ -211,7 +233,7 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
 
       {/* Workspace selector */}
       <div className="aha-field">
-        <label className="aha-label">工作区目录 (Working Directory)</label>
+        <label className="aha-label">工作目录</label>
         <div style={{ display: 'flex', gap: 6 }}>
           <input
             className="aha-input"
@@ -227,7 +249,7 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
             onClick={onOpenFolderBrowser}
             title="打开内置目录浏览器选择工作区"
           >
-            📁 浏览
+            <Icon name="folder" size={14} />浏览
           </button>
           <datalist id="aha-recent-workspaces">
             {workspaces.map((w) => (
@@ -239,7 +261,7 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
 
       {/* CLI Agent Picker */}
       <div className="aha-field">
-        <span className="aha-label">选择 CLI Agent（会话创建后固定绑定）</span>
+        <span className="aha-label">Agent</span>
         <div className="aha-agent-grid">
           {agents.map((a) => {
             const v = agentVisual(a.id, a.name);
@@ -279,7 +301,7 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
       {/* Model & Permission Mode */}
       <div className="aha-form-row">
         <div className="aha-field">
-          <label className="aha-label">模型与思考强度 (Model & Effort)</label>
+          <label className="aha-label">模型与思考强度</label>
           <ModelPicker
             agent={currentAgent}
             modelId={modelId}
@@ -303,7 +325,7 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
         </div>
 
         <div className="aha-field">
-          <label className="aha-label">权限模式 (Permission Mode)</label>
+          <label className="aha-label">权限模式</label>
           <select
             className="aha-select"
             value={permissionMode}
@@ -320,8 +342,9 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
 
       {/* Initial Prompt (new session mode only; handoff mode uses HandoffPanel above) */}
       {mode === 'new' && (
-        <div className="aha-field">
-          <label className="aha-label">初始提示词 (可选，草稿自动保存，留空仅创建空会话)</label>
+        <div className="aha-field aha-new-prompt">
+          <label className="aha-label">消息</label>
+          <ImageAttachments attachments={images.attachments} onRemove={creating || images.busy ? undefined : (id) => { void images.remove(id).catch(() => onToast('图片草稿保存失败')); }} />
           <textarea
             className="aha-textarea"
             rows={4}
@@ -347,6 +370,20 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
         </div>
       )}
 
+      <div className="aha-new-attachments">
+        <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          event.target.value = '';
+          void images.addFiles(files);
+        }} />
+        <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" disabled={creating || images.busy || currentAgent?.supportsImages === false} onClick={() => fileInputRef.current?.click()} title={currentAgent?.supportsImages === false ? '当前 Agent 未声明图片输入能力' : '支持选择图片、截图粘贴和拖入'}>
+          <Icon name="attachment" />添加图片
+        </button>
+        {mode === 'handoff' && <ImageAttachments attachments={images.attachments} onRemove={creating || images.busy ? undefined : (id) => { void images.remove(id).catch(() => onToast('图片草稿保存失败')); }} />}
+        {images.uploading && <span className="aha-attachment-status" role="status">正在上传 {images.progress}%</span>}
+        {images.error && <span className="aha-attachment-error" role="alert">{images.error}<button type="button" className="aha-btn aha-btn-ghost aha-btn-xs" disabled={images.busy} onClick={() => void images.retry().catch(() => undefined)}>重试保存</button></span>}
+      </div>
+
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <input
           className="aha-input"
@@ -356,9 +393,10 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
           placeholder="自定义会话标题（可选）"
         />
         <button
-          type="submit"
+          type="button"
           className="aha-btn aha-btn-primary"
-          disabled={creating || briefLoading || !currentAgent?.installed}
+          onClick={(event) => void handleSubmit(event)}
+          disabled={creating || images.busy || briefLoading || !currentAgent?.installed || (images.attachments.length > 0 && currentAgent.supportsImages === false)}
         >
           {creating
             ? '正在创建会话…'

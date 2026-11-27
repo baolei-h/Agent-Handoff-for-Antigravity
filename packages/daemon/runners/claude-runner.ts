@@ -8,6 +8,7 @@ import {
   RingBuffer,
   truncate,
   type Runner,
+  type PromptImage,
   type RunnerHooks,
   type SetModelOptions,
   type SetModelResult,
@@ -123,6 +124,7 @@ export class ClaudeRunner implements Runner {
       currentEffort: this.currentEffort,
       commands: this.commands,
       resumed: Boolean(opts.resumeId),
+      supportsImages: true,
     };
   }
 
@@ -254,7 +256,7 @@ export class ClaudeRunner implements Runner {
     return { effectiveModel: this.currentModel, effectiveEffort: this.currentEffort };
   }
 
-  prompt(text: string): Promise<void> {
+  prompt(text: string, images: PromptImage[] = []): Promise<void> {
     if (!this.alive) return Promise.reject(new Error(`claude is not running. ${this.stderr.text.slice(-300)}`));
     this.partialSeen = false;
     return new Promise<void>((resolve) => {
@@ -266,7 +268,14 @@ export class ClaudeRunner implements Runner {
           resolve();
         },
       };
-      this.child?.stdin?.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n');
+      const content = [
+        ...(text ? [{ type: 'text', text }] : []),
+        ...images.map((image) => ({
+          type: 'image',
+          source: { type: 'base64', media_type: image.mimeType, data: image.data },
+        })),
+      ];
+      this.child?.stdin?.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
     });
   }
 

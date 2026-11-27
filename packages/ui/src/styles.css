@@ -1,15 +1,16 @@
 :root {
-  --aha-bg: var(--color-background-primary, #111318);
-  --aha-bg-2: var(--color-background-secondary, #171a21);
-  --aha-bg-3: var(--color-background-tertiary, #1f242e);
+  --aha-bg: var(--color-background-primary, #1b1b1b);
+  --aha-bg-2: var(--color-background-secondary, #171717);
+  --aha-bg-3: var(--color-background-tertiary, #262626);
   --aha-bg-hover: color-mix(in srgb, var(--aha-fg) 6%, transparent);
-  --aha-bg-active: color-mix(in srgb, var(--aha-accent) 14%, transparent);
-  --aha-fg: var(--color-text-primary, #e6e9ef);
-  --aha-fg-2: var(--color-text-secondary, #a2abbc);
-  --aha-fg-3: var(--color-text-tertiary, #737d91);
+  --aha-bg-active: color-mix(in srgb, var(--aha-fg) 8%, transparent);
+  --aha-fg: var(--color-text-primary, #e8e8e8);
+  --aha-fg-2: var(--color-text-secondary, #adadad);
+  --aha-fg-3: var(--color-text-tertiary, #858585);
   --aha-border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
   --aha-border-2: var(--color-border-secondary, rgba(255, 255, 255, 0.16));
-  --aha-accent: var(--color-ring-primary, #4f8cff);
+  --aha-accent: var(--color-text-primary, #e8e8e8);
+  --aha-on-accent: var(--color-background-primary, #1b1b1b);
   --aha-info: var(--color-text-info, #58a6ff);
   --aha-info-bg: var(--color-background-info, rgba(88, 166, 255, 0.14));
   --aha-success: var(--color-text-success, #3fb950);
@@ -20,19 +21,21 @@
   --aha-danger-bg: var(--color-background-danger, rgba(248, 81, 73, 0.16));
   --aha-font: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans SC', sans-serif);
   --aha-mono: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, Menlo, monospace;
-  --aha-radius: 10px;
-  --aha-radius-sm: 6px;
-  --aha-shadow: 0 8px 28px rgba(0, 0, 0, 0.24);
+  --aha-radius: 12px;
+  --aha-radius-sm: 8px;
+  --aha-shadow: 0 12px 36px rgba(0, 0, 0, 0.18);
 }
 
 [data-theme='light'],
 :root[data-theme='light'] {
   --aha-bg: var(--color-background-primary, #ffffff);
-  --aha-bg-2: var(--color-background-secondary, #f6f7f9);
-  --aha-bg-3: var(--color-background-tertiary, #eceff4);
-  --aha-fg: var(--color-text-primary, #171b24);
-  --aha-fg-2: var(--color-text-secondary, #4f596b);
-  --aha-fg-3: var(--color-text-tertiary, #7a8599);
+  --aha-bg-2: var(--color-background-secondary, #f7f7f7);
+  --aha-bg-3: var(--color-background-tertiary, #eeeeee);
+  --aha-fg: var(--color-text-primary, #202020);
+  --aha-fg-2: var(--color-text-secondary, #626262);
+  --aha-fg-3: var(--color-text-tertiary, #808080);
+  --aha-accent: var(--color-text-primary, #202020);
+  --aha-on-accent: var(--color-background-primary, #ffffff);
   --aha-border: var(--color-border-primary, rgba(23, 27, 36, 0.11));
   --aha-border-2: var(--color-border-secondary, rgba(23, 27, 36, 0.18));
   --aha-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
@@ -120,10 +123,10 @@ button:disabled {
 .aha-btn-primary {
   background: var(--aha-accent);
   border-color: transparent;
-  color: #fff;
+  color: var(--aha-on-accent);
 }
 .aha-btn-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--aha-accent) 86%, #fff);
+  background: color-mix(in srgb, var(--aha-accent) 86%, var(--aha-bg));
   border-color: transparent;
 }
 .aha-btn-danger {
@@ -253,21 +256,22 @@ button:disabled {
 /* Workbench 3-pane layout */
 .aha-workbench {
   display: grid;
-  grid-template-columns: 268px minmax(0, 1fr) 360px;
+  grid-template-columns: 240px minmax(0, 1fr) 320px;
+  position: relative;
   width: 100%;
   height: 100%;
   overflow: hidden;
   background: var(--aha-bg);
 }
 .aha-workbench.right-collapsed {
-  grid-template-columns: 268px minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
 }
 @media (max-width: 1040px) {
   .aha-workbench {
-    grid-template-columns: 228px minmax(0, 1fr) 300px;
+    grid-template-columns: 220px minmax(0, 1fr) 280px;
   }
   .aha-workbench.right-collapsed {
-    grid-template-columns: 228px minmax(0, 1fr);
+    grid-template-columns: 220px minmax(0, 1fr);
   }
 }
 
@@ -305,8 +309,8 @@ button:disabled {
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  background: linear-gradient(135deg, #4f8cff, #8b5cf6);
-  color: #fff;
+  background: var(--aha-fg);
+  color: var(--aha-bg);
   font-weight: 800;
   font-size: 11px;
   display: flex;
@@ -357,7 +361,7 @@ button:disabled {
 }
 .aha-session-item.active {
   background: var(--aha-bg-active);
-  border-color: color-mix(in srgb, var(--aha-accent) 42%, transparent);
+  border-color: transparent;
 }
 .aha-session-top {
   display: flex;
@@ -449,9 +453,9 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 14px;
+  padding: 14px 20px;
   border-bottom: 1px solid var(--aha-border);
-  background: var(--aha-bg-2);
+  background: var(--aha-bg);
   flex-shrink: 0;
 }
 .aha-chat-header-info {
@@ -494,10 +498,12 @@ button:disabled {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 18px;
+  padding: 28px max(24px, calc((100% - 860px) / 2));
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 20px;
+  font-size: 14px;
+  line-height: 1.65;
 }
 .aha-timeline.compact {
   padding: 10px 12px;
@@ -510,29 +516,29 @@ button:disabled {
 .aha-msg-user {
   align-self: flex-end;
   max-width: 84%;
-  background: color-mix(in srgb, var(--aha-accent) 16%, var(--aha-bg-2));
-  border: 1px solid color-mix(in srgb, var(--aha-accent) 32%, transparent);
-  border-radius: 12px 12px 3px 12px;
-  padding: 9px 13px;
+  background: color-mix(in srgb, var(--aha-fg) 6%, var(--aha-bg));
+  border: 1px solid transparent;
+  border-radius: 16px;
+  padding: 11px 16px;
   white-space: pre-wrap;
   word-break: break-word;
 }
 .aha-msg-assistant {
   align-self: stretch;
   flex-shrink: 0;
-  background: var(--aha-bg-2);
-  border: 1px solid var(--aha-border);
-  border-radius: 10px;
-  padding: 11px 14px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 4px 0 12px;
   min-width: 0;
   overflow: visible;
 }
 
 .aha-thought {
   flex-shrink: 0;
-  border: 1px dashed var(--aha-border-2);
+  border: 1px solid var(--aha-border);
   border-radius: var(--aha-radius-sm);
-  background: color-mix(in srgb, var(--aha-bg-2) 60%, transparent);
+  background: transparent;
   font-size: 12px;
   color: var(--aha-fg-2);
 }
@@ -705,9 +711,9 @@ button:disabled {
 
 /* Composer + Popups */
 .aha-composer-wrap {
-  border-top: 1px solid var(--aha-border);
-  background: var(--aha-bg-2);
-  padding: 10px 14px 12px;
+  border-top: none;
+  background: var(--aha-bg);
+  padding: 8px max(24px, calc((100% - 860px) / 2)) 22px;
   position: relative;
   flex-shrink: 0;
 }
@@ -717,15 +723,15 @@ button:disabled {
 .aha-composer-box {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  background: var(--aha-bg);
+  gap: 12px;
+  background: color-mix(in srgb, var(--aha-fg) 3%, var(--aha-bg));
   border: 1px solid var(--aha-border-2);
-  border-radius: var(--aha-radius);
-  padding: 8px 10px;
+  border-radius: 18px;
+  padding: 14px;
 }
 .aha-composer-box:focus-within {
-  border-color: var(--aha-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--aha-accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--aha-fg) 32%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--aha-fg) 6%, transparent);
 }
 .aha-composer-input {
   width: 100%;
@@ -736,7 +742,8 @@ button:disabled {
   outline: none;
   min-height: 40px;
   max-height: 160px;
-  line-height: 1.45;
+  line-height: 1.65;
+  font-size: 14px;
 }
 .aha-composer-bar {
   display: flex;
@@ -820,7 +827,7 @@ button:disabled {
 }
 .aha-agent-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
   gap: 8px;
 }
 .aha-agent-card {
@@ -1524,7 +1531,7 @@ button:disabled {
 }
 .aha-effort-btn.active {
   background: var(--aha-accent);
-  color: #fff;
+  color: var(--aha-on-accent);
 }
 .aha-mp-popover {
   position: absolute;
@@ -2056,4 +2063,287 @@ button:disabled {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.aha-inline-icon,
+.aha-image-dialog-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.aha-image-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  white-space: normal;
+}
+
+.aha-image-tile {
+  position: relative;
+  width: 104px;
+  min-width: 0;
+}
+
+.aha-image-open {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 5px;
+  border: 1px solid var(--aha-border);
+  border-radius: 10px;
+  background: var(--aha-bg);
+  text-align: left;
+}
+
+.aha-image-open img {
+  width: 92px;
+  height: 72px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.aha-image-open > svg {
+  margin: 24px 0;
+}
+
+.aha-image-open span {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--aha-fg-2);
+}
+
+.aha-image-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--aha-border-2);
+  border-radius: 50%;
+  color: var(--aha-fg);
+  background: var(--aha-bg-3);
+}
+
+.aha-image-dialog {
+  width: min(1100px, 94vw);
+  max-height: 92vh;
+  padding: 16px;
+  color: var(--aha-fg);
+  background: var(--aha-bg);
+  border: 1px solid var(--aha-border-2);
+  border-radius: 14px;
+  box-shadow: var(--aha-shadow);
+}
+
+.aha-image-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.7);
+}
+
+.aha-image-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.aha-image-dialog a {
+  text-decoration: none;
+}
+
+.aha-image-original {
+  display: block;
+  width: 100%;
+  max-height: 72vh;
+  object-fit: contain;
+}
+
+.aha-image-reuse {
+  margin-top: 6px;
+  color: var(--aha-fg-3);
+}
+
+.aha-msg-user > .aha-image-list + div {
+  margin-top: 8px;
+}
+
+.aha-attachment-button {
+  padding: 5px;
+  flex-shrink: 0;
+}
+
+.aha-attachment-status,
+.aha-attachment-error {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.aha-attachment-status,
+.aha-queue-image-count {
+  color: var(--aha-fg-3);
+}
+
+.aha-attachment-error {
+  color: var(--aha-danger);
+  overflow-wrap: anywhere;
+}
+
+.aha-new-attachments {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.aha-new-prompt .aha-textarea {
+  padding: 14px;
+  border-radius: 14px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.aha-session-item:focus-visible,
+.aha-image-open:focus-visible,
+.aha-image-remove:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--aha-fg-2);
+  outline-offset: 3px;
+}
+
+.aha-session-item:focus-within .aha-card-menu-toggle,
+.aha-session-item:focus-within .aha-session-del {
+  opacity: 1;
+}
+
+.aha-sidebar-toggle,
+.aha-sidebar-dismiss {
+  display: none;
+}
+
+@media (max-width: 1100px) {
+  .aha-workbench,
+  .aha-workbench.right-collapsed {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .aha-workbench > .aha-right {
+    position: absolute;
+    inset: 60px 0 0 auto;
+    width: min(360px, calc(100% - 40px));
+    z-index: 35;
+    box-shadow: var(--aha-shadow);
+  }
+
+  .aha-chat-header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 45%;
+  }
+
+  .aha-composer-bar {
+    flex-wrap: wrap;
+  }
+
+  .aha-composer-bar > :last-child {
+    margin-left: auto;
+  }
+
+  .aha-composer-left {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 700px) {
+  .aha-workbench,
+  .aha-workbench.right-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .aha-workbench > .aha-sidebar {
+    position: absolute;
+    inset: 52px auto 0 0;
+    width: 250px;
+    z-index: 45;
+    box-shadow: var(--aha-shadow);
+    transform: translateX(-110%);
+    visibility: hidden;
+  }
+
+  .aha-workbench.sidebar-open > .aha-sidebar {
+    transform: translateX(0);
+    visibility: visible;
+  }
+
+  .aha-sidebar-toggle {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    top: 14px;
+    left: 10px;
+    z-index: 46;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+  }
+
+  .aha-sidebar-dismiss {
+    display: block;
+    position: absolute;
+    inset: 52px 0 0;
+    z-index: 44;
+    border: 0;
+    background: rgba(0, 0, 0, 0.32);
+  }
+
+  .aha-center > .aha-chat-header,
+  .aha-center > div > .aha-chat-header {
+    padding-left: 48px;
+    min-height: 56px;
+  }
+
+  .aha-timeline {
+    padding: 18px 16px;
+  }
+
+  .aha-composer-wrap {
+    padding: 8px 12px 14px;
+  }
+
+  .aha-composer-hints {
+    display: none;
+  }
+
+  .aha-chat-header-info > .aha-pill {
+    display: none;
+  }
+
+  .aha-launcher {
+    padding: 20px 16px;
+  }
+
+  .aha-msg-user {
+    max-width: 94%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }

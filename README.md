@@ -2,27 +2,38 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-> **Version**: `v0.3.0` · **Repository**: [https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
+> **Version**: `v0.3.4` · **Repository**: [https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
 
-AHA is an AionUi-style multi-agent workbench plugin for **Antigravity**. It lets you run multiple local coding agent CLIs (built-in and custom ACP agents) side by side inside Antigravity and seamlessly hand off a native Antigravity conversation (with an auto-generated local summary, touched files, and `git status`) to another CLI agent whenever you hit quota limits or want a second opinion.
+AHA is a multi-agent workbench plugin for **Antigravity**. It lets you run multiple local coding agent CLIs (built-in and custom ACP agents) side by side inside Antigravity and seamlessly hand off a native Antigravity conversation (with an auto-generated local summary, touched files, and `git status`) to another CLI agent whenever you hit quota limits or want a second opinion.
+
+## v0.3.4
+
+- A neutral interface with light and dark themes. The file panel starts collapsed and remembers its state. Narrow windows provide a collapsible session sidebar.
+- Add images by file selection, screenshot paste, or drag and drop in new conversations, handoffs, and chat. Each message accepts up to five images, up to 10 MiB each, in PNG, JPEG, WebP, or GIF format.
+- Original files live in the AHA data directory. Thumbnails provide previews, and clicking an image opens the original with a save action. Attachments persist with drafts, history, queued prompts, interrupts, and hibernated conversations.
+- ACP runners send native image blocks when the agent advertises image support. Claude Code uses stream-json image blocks. Model rejections preserve the message and pause automatic retries. Actual image limits also depend on the selected CLI, model, and provider.
+- Wake summaries retain image references when native session restoration is unavailable. Image-capable agents also receive recent images again, with a combined limit of five images including the current message.
+- `npm run verify:images` checks chunked uploads, original bytes, queues, rejected messages, restart recovery, and both image protocols in an isolated temporary directory.
 
 ## Screenshots
 
-**1. Full-page Workbench inside Antigravity** — Three-pane layout with a project-grouped session sidebar, live chat, an in-session model + thinking-effort selector (e.g. `DeepSeek-V4.1-Flash` · `Low / High / Max`), and a right-hand Files / Changes / Preview pane.
+The v0.3.4 workbench and agent-picker screenshots use an isolated example conversation and a simulated agent to show the UI and image interactions.
+
+**1. Workbench and image messages** show the session sidebar, image previews, collapsed thoughts, model selection, and composer. The file panel can be opened as needed.
 
 ![AHA Workbench overview](./docs/images/workbench-overview.png)
 
-**2. Hand off a native Antigravity conversation** — Pick a source conversation with `Current project / All projects` filters, search, project names, turn counts, and `Quota Exhausted` badges; empty 0-turn conversations are hidden unless you tick "Show empty conversations".
+**2. Native Antigravity handoff, shown in an earlier release** supports project filters, search, project names, turn counts, and quota badges. Empty conversations are hidden by default.
 
 ![Native Antigravity conversation handoff](./docs/images/native-handoff.png)
 
-**3. Multi-CLI launcher** — Claude Code, Codex, CodeBuddy, Hermes Agent, Pi (plus any custom ACP agent) with per-agent model & thinking-effort selection that defaults to `Follow agent / Magpie default`, and a permission mode picker.
+**3. New conversation** provides the working directory, agent, model, permission mode, message, and image controls. The example uses a custom ACP agent.
 
 ![CLI agent, model and permission picker](./docs/images/agent-picker.png)
 
 ## Features
 
-- **Global Full-Page Workbench (`open_workbench`)**: Three-pane AionUi-style interface with project-grouped session sidebar, live streaming chat (Markdown, collapsible thoughts, tool call cards, interactive permission approvals, `@file` picker, `/` slash commands), and a collapsible right-hand pane for Files, Git Changes, and Preview (code, rendered Markdown, Git Diff, images) with one-click **Open in Antigravity**.
+- **Global Full-Page Workbench (`open_workbench`)**: A project-grouped session sidebar, live streaming chat (Markdown, collapsible thoughts, tool call cards, interactive permission approvals, `@file` picker, `/` slash commands), and a collapsible right-hand pane for Files, Git Changes, and Preview (code, rendered Markdown, Git Diff, images) with one-click **Open in Antigravity**.
 - **Grouped Models, Thinking Effort & Smart Model Picker**:
   - Automatically groups flat reasoning/effort variants (e.g. `model[low]` / `model[high]`, `model:effort`, ACP `_meta.effortOptions` & `configOptions` including CodeBuddy `thought_level`, and Claude `low / medium / high / max`) under clean base models with a segmented **Thinking Effort** selector.
   - Popover model picker with live search, **Favorites** (`★`), **Recents**, and `Follow agent / Magpie default` always pinned first.
@@ -96,6 +107,7 @@ Individual scripts:
 | `npm run build:ui` | Build self-contained `dist/workbench.html` and `dist/aux.html` via Vite |
 | `npm run build:server` | Bundle `dist/daemon.mjs`, `dist/mcp.mjs`, and `dist/hook.mjs` via esbuild |
 | `npm run build` | Run `build:ui` followed by `build:server` |
+| `npm run verify:images` | Verify image uploads, persistence, queues, wake recovery, and CLI image protocols with isolated data and no real model requests |
 | `npm run deploy:plugin` | Sync plugin manifests, UI bundles, `install-meta.json`, and daemon sidecar into `~/.gemini/config/plugins/agent-handoff` |
 | `npm run release` | Full `build` + `deploy:plugin` |
 | `npm run verify` | Run `scripts/verify-all.mjs` (pass `-- --skip-smoke` to skip live CLI smoke prompts) |

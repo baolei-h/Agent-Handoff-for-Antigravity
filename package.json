@@ -1,9 +1,9 @@
 {
   "name": "agent-handoff-in-antigravity",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "type": "module",
-  "description": "AHA - Agent handoff in Antigravity: an AionUi-style multi-agent workbench plugin for Antigravity.",
+  "description": "AHA - Agent handoff in Antigravity: a multi-agent workbench plugin with image attachments for Antigravity.",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build:server": "node scripts/build-server.mjs",
@@ -11,7 +11,8 @@
     "build": "npm run build:ui && npm run build:server",
     "deploy:plugin": "node scripts/deploy-plugin.mjs",
     "release": "npm run build && npm run deploy:plugin",
-    "verify": "node scripts/verify-all.mjs"
+    "verify": "node scripts/verify-all.mjs",
+    "verify:images": "node scripts/verify-images.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "latest",

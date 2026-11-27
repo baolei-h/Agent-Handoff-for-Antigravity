@@ -1,5 +1,7 @@
 // Shared protocol types between daemon, MCP server and UI.
 
+export const APP_VERSION = '0.3.4';
+
 export type AgentId = 'claude' | 'codex' | 'codebuddy' | 'hermes' | 'pi' | (string & {});
 
 export type PermissionMode = 'ask' | 'auto-edit' | 'yolo';
@@ -71,14 +73,28 @@ export interface AgentDescriptor {
   isCustom?: boolean;
   command?: string;
   args?: string[];
+  supportsImages?: boolean;
 }
 
 export type SessionStatus = 'starting' | 'ready' | 'running' | 'waiting_approval' | 'error' | 'stopped';
+
+export interface ImageAttachment {
+  id: string;
+  name: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  size: number;
+  createdAt: number;
+}
+
+export const MAX_IMAGES_PER_PROMPT = 5;
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const IMAGE_CHUNK_BYTES = 192 * 1024;
 
 export interface QueuedPrompt {
   id: string;
   text: string;
   createdAt: number;
+  attachments?: ImageAttachment[];
 }
 
 export interface SessionRecord {
@@ -105,6 +121,7 @@ export interface SessionRecord {
   runnerAlive?: boolean;
   hibernatedAt?: number;
   lastError?: string;
+  supportsImages?: boolean;
 }
 
 export interface ApprovalOption {
@@ -114,7 +131,7 @@ export interface ApprovalOption {
 }
 
 export type StreamEvent =
-  | { type: 'turn_start'; turnId: string; text: string }
+  | { type: 'turn_start'; turnId: string; text: string; attachments?: ImageAttachment[] }
   | { type: 'text_delta'; text: string }
   | { type: 'thought_delta'; text: string }
   | { type: 'tool_start'; id: string; title: string; kind?: string; input?: unknown }

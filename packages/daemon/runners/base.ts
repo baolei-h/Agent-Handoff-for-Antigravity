@@ -20,6 +20,13 @@ export interface StartInfo {
   agentInfo?: { name?: string; title?: string; version?: string };
   commands: SlashCommand[];
   resumed?: boolean;
+  supportsImages?: boolean;
+}
+
+export interface PromptImage {
+  type: 'image';
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  data: string;
 }
 
 export interface SetModelOptions {
@@ -44,7 +51,7 @@ export interface RunnerHooks {
 export interface Runner {
   start(opts: StartOptions): Promise<StartInfo>;
   /** Resolves when the turn has finished (events were emitted along the way). */
-  prompt(text: string): Promise<void>;
+  prompt(text: string, images?: PromptImage[]): Promise<void>;
   setModel(opts: SetModelOptions): Promise<SetModelResult>;
   cancel(): Promise<void>;
   resolveApproval(id: string, optionId: string | null): void;

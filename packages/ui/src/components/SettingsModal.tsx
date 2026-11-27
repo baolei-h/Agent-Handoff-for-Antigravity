@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { APP_VERSION } from '../../../shared/types.ts';
 import type {
   AgentDescriptor,
   CustomAgentConfig,
@@ -353,7 +354,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const isUpdating = Boolean(applyingUpdate || updateStatus?.updating);
   const repoUrl = updateStatus?.repoUrl || DEFAULT_REPO_URL;
   const repoLabel = formatRepoLabel(repoUrl);
-  const currentVersion = updateStatus?.currentVersion || '0.3.3';
+  const currentVersion = updateStatus?.currentVersion || APP_VERSION;
   const canSelfUpdate = updateStatus ? updateStatus.canSelfUpdate : true;
 
   const handleReleaseIdleClick = async () => {

@@ -17,8 +17,9 @@ function emitAuxHtmlPlugin(): Plugin {
       if (!fs.existsSync(workbenchPath)) return;
       const html = fs.readFileSync(workbenchPath, 'utf8');
       const injection = '<script>window.__AHA_VIEW__="aux";</script>';
-      const auxHtml = html.includes('</head>')
-        ? html.replace('</head>', `${injection}</head>`)
+      const headEnd = html.lastIndexOf('</head>');
+      const auxHtml = headEnd >= 0
+        ? `${html.slice(0, headEnd)}${injection}${html.slice(headEnd)}`
         : `${injection}${html}`;
       fs.writeFileSync(auxPath, auxHtml, 'utf8');
     },

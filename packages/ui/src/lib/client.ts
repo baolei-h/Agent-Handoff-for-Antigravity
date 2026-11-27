@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
+import { APP_VERSION } from '../../../shared/types.ts';
 import type {
   AgentDescriptor,
   AgentId,
@@ -14,6 +15,7 @@ import type {
   FileNode,
   GitChange,
   HandoffBrief,
+  ImageAttachment,
   ModelPrefs,
   NativeSessionInfo,
   PermissionMode,
@@ -50,6 +52,7 @@ export interface CreateSessionInput {
   permissionMode: PermissionMode;
   title?: string;
   initialPrompt?: string;
+  attachmentIds?: string[];
   sourceNativeConversationId?: string;
 }
 
@@ -191,7 +194,7 @@ export class AhaClient {
   private hintListeners = new Set<(hint: ToolHint) => void>();
 
   constructor() {
-    this.app = new App({ name: 'AHA', version: '0.3.3' }, {});
+    this.app = new App({ name: 'AHA', version: APP_VERSION }, {});
 
     // Register all host handlers BEFORE calling app.connect()
     this.app.ontoolinput = (params) => {
@@ -522,13 +525,23 @@ export class AhaClient {
     id: string,
     text: string,
     mode: 'auto' | 'queue' | 'interrupt' = 'auto',
+    attachmentIds: string[] = [],
   ): Promise<{
     ok: boolean;
     status?: 'sent' | 'queued' | 'interrupted';
     session?: SessionRecord;
     queuedPrompt?: QueuedPrompt;
   }> {
-    return this.api('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, { text, mode });
+    return this.api('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, { text, mode, attachmentIds });
+  }
+
+  async getAttachmentDraft(key: string): Promise<ImageAttachment[]> {
+    const result = await this.api<{ attachments: ImageAttachment[] }>('GET', `/api/attachment-drafts?key=${encodeURIComponent(key)}`);
+    return result.attachments;
+  }
+
+  async setAttachmentDraft(key: string, attachments: ImageAttachment[]): Promise<void> {
+    await this.api('PUT', '/api/attachment-drafts', { key, attachmentIds: attachments.map((image) => image.id) });
   }
 
   removeQueuedPrompt(id: string, promptId: string): Promise<{ ok: boolean; session: SessionRecord }> {

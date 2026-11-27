@@ -50,7 +50,7 @@ export const BUILTIN_AGENT_IDS = new Set(DEFS.map((d) => d.id));
 const VALID_PERMISSIONS = new Set<PermissionMode>(['ask', 'auto-edit', 'yolo']);
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 
-const MODEL_CACHE_SCHEMA_VERSION = 3;
+const MODEL_CACHE_SCHEMA_VERSION = 4;
 
 interface CacheEntry {
   schemaVersion?: number;
@@ -59,6 +59,7 @@ interface CacheEntry {
   commands: SlashCommand[];
   probedAt: number;
   error?: string;
+  supportsImages?: boolean;
 }
 
 const CACHE_TTL_MS = 6 * 3600 * 1000;
@@ -457,6 +458,7 @@ export class Discovery {
       commands,
       modelsProbedAt: probedAt,
       probing: this.probing.has(d.id),
+      supportsImages: d.protocol === 'claude-stream' ? true : this.cache[d.id]?.supportsImages,
       probeError: probeError ?? (installed ? undefined : d.installHint ? `Not found on PATH. Try: ${d.installHint}` : `Not found: ${d.exec}`),
       ...(d.isCustom ? { isCustom: true, command: d.exec, args: d.args ?? [] } : {}),
     };
@@ -508,6 +510,7 @@ export class Discovery {
         entry = {
           schemaVersion: MODEL_CACHE_SCHEMA_VERSION,
           models: info.models,
+          supportsImages: info.supportsImages,
           defaultModelId: info.currentModelId,
           commands: cmds.length ? cmds : info.commands,
           probedAt: Date.now(),
@@ -516,6 +519,7 @@ export class Discovery {
         entry = {
           schemaVersion: c?.schemaVersion,
           models: c?.models ?? [],
+          supportsImages: c?.supportsImages,
           commands: c?.commands ?? [],
           defaultModelId: c?.defaultModelId,
           probedAt: Date.now(),
