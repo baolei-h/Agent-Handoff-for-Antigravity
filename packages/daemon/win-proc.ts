@@ -75,6 +75,31 @@ export interface LaunchSpec {
   label: string;
   /** Optional process-only env overrides (never serialized to UI / API responses). */
   env?: Record<string, string>;
+  /** On Windows, pass raw pre-quoted cmd.exe /c string via windowsVerbatimArguments. */
+  verbatimArgs?: boolean;
+}
+
+function quoteCmdToken(arg: string): string {
+  if (!arg) return '""';
+  if (!/[\s"&|<>^()]/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '""')}"`;
+}
+
+function cmdLaunchSpec(
+  scriptPath: string,
+  extraArgs: string[],
+  label: string,
+  env?: Record<string, string>,
+): LaunchSpec {
+  const envField = env && Object.keys(env).length ? { env } : {};
+  const commandLine = [scriptPath, ...extraArgs].map(quoteCmdToken).join(' ');
+  return {
+    command: 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${commandLine}"`],
+    label,
+    verbatimArgs: true,
+    ...envField,
+  };
 }
 
 /** Find an executable on PATH (Windows aware). */
@@ -104,8 +129,17 @@ export function which(name: string): string[] {
  */
 export function resolveNpmShim(cmdPath: string): { entry: string } | null {
   try {
+    const base = path.basename(cmdPath).toLowerCase();
+    if (base === 'npm.cmd' || base === 'npx.cmd') {
+      const cliName = base === 'npx.cmd' ? 'npx-cli.js' : 'npm-cli.js';
+      const direct = path.join(path.dirname(cmdPath), 'node_modules', 'npm', 'bin', cliName);
+      if (fs.existsSync(direct)) return { entry: direct };
+    }
     const txt = fs.readFileSync(cmdPath, 'utf8');
-    const m = txt.match(/"%dp0%\\([^"]+)"\s+%\*/i) || txt.match(/"%~dp0\\([^"]+)"\s+%\*/i);
+    const m =
+      txt.match(/"%dp0%\\([^"]+)"\s+%\*/i) ||
+      txt.match(/"%~dp0\\([^"]+)"\s+%\*/i) ||
+      txt.match(/(?:%dp0%|%~dp0)[\\/](node_modules[\\/]+npm[\\/]+bin[\\/]+(?:npm|npx)-cli\.js)/i);
     if (!m) return null;
     const entry = path.join(path.dirname(cmdPath), m[1]);
     return fs.existsSync(entry) ? { entry } : null;
@@ -140,10 +174,10 @@ function specFromFilePath(filePath: string, extraArgs: string[], env?: Record<st
   if (/\.cmd$/i.test(resolved)) {
     const r = resolveNpmShim(resolved);
     if (r) return { command: process.execPath, args: [r.entry, ...extraArgs], label, ...envField };
-    return { command: 'cmd.exe', args: ['/d', '/s', '/c', resolved, ...extraArgs], label, ...envField };
+    return cmdLaunchSpec(resolved, extraArgs, label, env);
   }
   if (/\.bat$/i.test(resolved)) {
-    return { command: 'cmd.exe', args: ['/d', '/s', '/c', resolved, ...extraArgs], label, ...envField };
+    return cmdLaunchSpec(resolved, extraArgs, label, env);
   }
   if (/\.(m|c)?js$/i.test(resolved)) {
     return { command: process.execPath, args: [resolved, ...extraArgs], label, ...envField };
@@ -167,7 +201,7 @@ export function launchFor(execName: string, extraArgs: string[] = [], env?: Reco
   if (cmd) {
     const r = resolveNpmShim(cmd);
     if (r) return { command: process.execPath, args: [r.entry, ...extraArgs], label: [trimmed, ...extraArgs].join(' '), ...envField };
-    return { command: 'cmd.exe', args: ['/d', '/s', '/c', cmd, ...extraArgs], label: [trimmed, ...extraArgs].join(' '), ...envField };
+    return cmdLaunchSpec(cmd, extraArgs, [trimmed, ...extraArgs].join(' '), env);
   }
   const any = hits[0];
   return { command: any, args: extraArgs, label: [path.basename(any), ...extraArgs].join(' '), ...envField };
@@ -201,6 +235,7 @@ export function spawnHidden(spec: LaunchSpec, cwd: string, extraEnv: Record<stri
     env: childEnv({ ...(spec.env ?? {}), ...extraEnv }),
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
+    ...(spec.verbatimArgs && process.platform === 'win32' ? { windowsVerbatimArguments: true } : {}),
   };
   return spawn(spec.command, spec.args, opts);
 }

@@ -21,8 +21,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
+
+function pathToFileUrlHref(p) {
+  return pathToFileURL(p).href;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -439,6 +443,47 @@ async function main() {
       throw e;
     }
 
+    // 2b. Verify Windows .cmd / npm path-with-spaces execution (win-proc.ts)
+    if (process.platform === 'win32') {
+      try {
+        const esbuild = await import('esbuild');
+        const bundledWinProc = path.join(tempRoot, 'win-proc-bundle.mjs');
+        esbuild.buildSync({
+          entryPoints: [path.join(REPO_ROOT, 'packages', 'daemon', 'win-proc.ts')],
+          bundle: true,
+          platform: 'node',
+          format: 'esm',
+          target: 'node20',
+          outfile: bundledWinProc,
+        });
+        const spaceDir = path.join(tempRoot, 'space dir');
+        fs.mkdirSync(spaceDir, { recursive: true });
+        const spaceCmd = path.join(spaceDir, 'echo-test.cmd');
+        fs.writeFileSync(spaceCmd, '@echo off\r\necho SPACE_CMD_OK\r\n', 'utf8');
+
+        const winProcMod = await import(pathToFileUrlHref(bundledWinProc));
+        const npmSpec = winProcMod.launchFor('npm', ['--version']);
+        assert.ok(npmSpec, 'launchFor("npm", ["--version"]) returned null');
+        const npmRun = await winProcMod.runOnce(npmSpec, REPO_ROOT, 15_000);
+        assert.equal(npmRun.code, 0, `npm --version exited with ${npmRun.code}: ${npmRun.out}`);
+        assert.match(npmRun.out.trim(), /^\d+\.\d+\.\d+/, `Unexpected npm --version output: ${npmRun.out}`);
+
+        const cmdSpec = winProcMod.launchFor(spaceCmd, []);
+        assert.ok(cmdSpec, 'launchFor(spaceCmd) returned null');
+        const cmdRun = await winProcMod.runOnce(cmdSpec, spaceDir, 10_000);
+        assert.equal(cmdRun.code, 0, `space .cmd exited with ${cmdRun.code}: ${cmdRun.out}`);
+        assert.ok(cmdRun.out.includes('SPACE_CMD_OK'), `Unexpected space .cmd output: ${cmdRun.out}`);
+
+        record(
+          'Windows .cmd & npm path-with-spaces launch',
+          'PASS',
+          `npm v${npmRun.out.trim()} (${path.basename(npmSpec.command)}), spaced .cmd OK`,
+        );
+      } catch (e) {
+        record('Windows .cmd & npm path-with-spaces launch', 'FAIL', e instanceof Error ? e.message : String(e));
+      }
+    }
+
     // 3. Verify /api/agents, /api/bootstrap, model grouping & effort options, zero secrets
     let agents = [];
     try {
@@ -560,7 +605,7 @@ async function main() {
       assert.equal(statusRes.status, 200, `GET /api/update/status returned ${statusRes.status}`);
       const upd = statusRes.json?.update;
       assert.ok(upd && typeof upd === 'object', 'GET /api/update/status missing update payload');
-      assert.equal(upd.currentVersion, '0.3.2', `Expected currentVersion="0.3.2", got "${upd.currentVersion}"`);
+      assert.equal(upd.currentVersion, '0.3.3', `Expected currentVersion="0.3.3", got "${upd.currentVersion}"`);
       assert.ok(
         typeof upd.repoUrl === 'string' && upd.repoUrl.includes('baolei-h/Agent-Handoff-for-Antigravity'),
         `Unexpected repoUrl: ${upd.repoUrl}`,
@@ -1518,6 +1563,322 @@ async function main() {
       record('Mid-turn prompt queue & interrupt-and-send API', 'FAIL', e instanceof Error ? e.message : String(e));
     }
 
+    // 8d. Verify Process settings, manual release & wake-up carryover
+    try {
+      const pGet = await fetchJson(daemon.baseUrl, '/api/settings/process', { token: daemon.info.token });
+      assert.equal(pGet.status, 200, `GET /api/settings/process returned ${pGet.status}`);
+      assert.equal(pGet.json?.processSettings?.idleTimeoutMinutes, 15, 'Expected default idleTimeoutMinutes=15');
+      assert.equal(pGet.json?.processSettings?.injectSummaryOnWake, true, 'Expected default injectSummaryOnWake=true');
+
+      const pSet = await fetchJson(daemon.baseUrl, '/api/settings/process', {
+        method: 'POST',
+        token: daemon.info.token,
+        body: { idleTimeoutMinutes: 30, injectSummaryOnWake: false },
+      });
+      assert.equal(pSet.status, 200);
+      assert.equal(pSet.json?.processSettings?.idleTimeoutMinutes, 30);
+      assert.equal(pSet.json?.processSettings?.injectSummaryOnWake, false);
+
+      await fetchJson(daemon.baseUrl, '/api/settings/process', {
+        method: 'POST',
+        token: daemon.info.token,
+        body: { idleTimeoutMinutes: 15, injectSummaryOnWake: true },
+      });
+
+      const candidateOrder = ['codebuddy', 'claude', 'codex'];
+      const candidates = candidateOrder
+        .map((id) => agents.find((a) => a.id === id && a.installed))
+        .filter(Boolean);
+
+      if (candidates.length === 0) {
+        record('Process settings, manual release & wake-up carryover', 'SKIP', 'No candidate agent installed (settings verified)');
+      } else {
+        let passedRelease = false;
+        const skippedReasons = [];
+
+        for (const rAgent of candidates) {
+          let rSid = '';
+          let skipCandidate = false;
+          try {
+            const createRes = await fetchJson(daemon.baseUrl, '/api/sessions', {
+              method: 'POST',
+              token: daemon.info.token,
+              body: {
+                cwd: tempWorkDir,
+                agentId: rAgent.id,
+                modelId: 'default',
+                permissionMode: 'yolo',
+                title: `Verify release (${rAgent.id})`,
+              },
+              timeoutMs: 15_000,
+            });
+            assert.equal(createRes.status, 200);
+            rSid = createRes.json?.session?.id;
+            assert.ok(rSid);
+
+            const readyDeadline = Date.now() + 45_000;
+            let sessionObj = createRes.json.session;
+            while (Date.now() < readyDeadline) {
+              const evRes = await fetchJson(
+                daemon.baseUrl,
+                `/api/sessions/${encodeURIComponent(rSid)}/events?after=0`,
+                { token: daemon.info.token },
+              );
+              if (evRes.ok && evRes.json?.session) {
+                sessionObj = evRes.json.session;
+                if (sessionObj.status === 'ready' || sessionObj.status === 'error' || sessionObj.status === 'stopped') {
+                  break;
+                }
+              }
+              await sleep(300);
+            }
+
+            if (sessionObj.status !== 'ready') {
+              const errMsg = sessionObj.lastError || `status=${sessionObj.status}`;
+              if (AUTH_OR_RATE_RE.test(errMsg)) {
+                skippedReasons.push(`${rAgent.id}: not ready (${errMsg.slice(0, 80)})`);
+                continue;
+              }
+              throw new Error(`${rAgent.id} failed to reach ready (${errMsg.slice(0, 140)})`);
+            }
+            assert.equal(sessionObj.runnerAlive, true, `${rAgent.id}: expected runnerAlive=true when ready`);
+
+            // First turn so hibernated session has prior history to restore / summarize
+            await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(rSid)}/prompt`, {
+              method: 'POST',
+              token: daemon.info.token,
+              body: { text: 'Remember token ALPHA_99. Reply with OK.', mode: 'auto' },
+              timeoutMs: 15_000,
+            });
+
+            const t1Deadline = Date.now() + SMOKE_TIMEOUT_MS;
+            let t1Events = [];
+            let t1Session = sessionObj;
+            while (Date.now() < t1Deadline) {
+              const evRes = await fetchJson(
+                daemon.baseUrl,
+                `/api/sessions/${encodeURIComponent(rSid)}/events?after=0`,
+                { token: daemon.info.token },
+              );
+              if (evRes.ok && evRes.json) {
+                t1Events = evRes.json.events ?? [];
+                t1Session = evRes.json.session ?? t1Session;
+                const authErr = t1Events.find((e) => e.event?.type === 'error' && AUTH_OR_RATE_RE.test(e.event.message || ''));
+                if (authErr) {
+                  skippedReasons.push(`${rAgent.id}: turn1 auth/rate (${authErr.event.message.slice(0, 80)})`);
+                  skipCandidate = true;
+                  break;
+                }
+                if (t1Events.some((e) => e.event?.type === 'turn_done') && t1Session.status === 'ready') {
+                  break;
+                }
+              }
+              await sleep(300);
+            }
+            if (skipCandidate) continue;
+            if (!t1Events.some((e) => e.event?.type === 'turn_done')) {
+              skippedReasons.push(`${rAgent.id}: turn1 timed out`);
+              continue;
+            }
+
+            // Manual release -> stopped + runnerAlive=false + hibernatedAt
+            const relRes = await fetchJson(
+              daemon.baseUrl,
+              `/api/sessions/${encodeURIComponent(rSid)}/release`,
+              { method: 'POST', token: daemon.info.token },
+            );
+            assert.equal(relRes.status, 200, `POST /release returned ${relRes.status}`);
+            assert.equal(relRes.json?.released, true, 'Expected released=true');
+            assert.equal(relRes.json?.session?.status, 'stopped', 'Expected stopped after release');
+            assert.equal(relRes.json?.session?.runnerAlive, false, 'Expected runnerAlive=false after release');
+            assert.ok(Number(relRes.json?.session?.hibernatedAt) > 0, 'Expected hibernatedAt timestamp');
+
+            // Wake up on next prompt
+            const wakeStartSeq = t1Events.reduce((m, e) => Math.max(m, e.seq), 0);
+            const wakeSend = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(rSid)}/prompt`, {
+              method: 'POST',
+              token: daemon.info.token,
+              body: { text: 'Reply with exactly: WAKE_OK', mode: 'auto' },
+              timeoutMs: 15_000,
+            });
+            assert.equal(wakeSend.status, 200);
+
+            const t2Deadline = Date.now() + SMOKE_TIMEOUT_MS;
+            let wakeEvents = [];
+            let wakeSession = relRes.json.session;
+            while (Date.now() < t2Deadline) {
+              const evRes = await fetchJson(
+                daemon.baseUrl,
+                `/api/sessions/${encodeURIComponent(rSid)}/events?after=${wakeStartSeq}`,
+                { token: daemon.info.token },
+              );
+              if (evRes.ok && evRes.json) {
+                wakeEvents = evRes.json.events ?? [];
+                wakeSession = evRes.json.session ?? wakeSession;
+                const authErr = wakeEvents.find((e) => e.event?.type === 'error' && AUTH_OR_RATE_RE.test(e.event.message || ''));
+                if (authErr) {
+                  skippedReasons.push(`${rAgent.id}: wake auth/rate (${authErr.event.message.slice(0, 80)})`);
+                  skipCandidate = true;
+                  break;
+                }
+                if (wakeEvents.some((e) => e.event?.type === 'turn_done') && wakeSession.status === 'ready') {
+                  break;
+                }
+              }
+              await sleep(300);
+            }
+            if (skipCandidate) continue;
+            if (!wakeEvents.some((e) => e.event?.type === 'turn_done')) {
+              skippedReasons.push(`${rAgent.id}: wake turn timed out`);
+              continue;
+            }
+
+            const wakeText = wakeEvents
+              .filter((e) => e.event?.type === 'text_delta')
+              .map((e) => e.event.text)
+              .join('');
+            assert.ok(/WAKE_OK/i.test(wakeText), `${rAgent.id}: expected WAKE_OK in wake reply, got "${wakeText.slice(0, 120)}"`);
+            assert.equal(wakeSession.runnerAlive, true, `${rAgent.id}: expected runnerAlive=true after wake`);
+
+            const wakeNotice = wakeEvents.find(
+              (e) =>
+                e.event?.type === 'info' &&
+                (String(e.event.message || '').includes('恢复原生会话上下文') ||
+                  String(e.event.message || '').includes('自动补注入最近对话摘要')),
+            );
+            assert.ok(wakeNotice, `${rAgent.id}: expected wake restoration/summary info notice`);
+
+            const bulkRel = await fetchJson(daemon.baseUrl, '/api/processes/release-idle', {
+              method: 'POST',
+              token: daemon.info.token,
+            });
+            assert.equal(bulkRel.status, 200);
+            assert.ok(bulkRel.json?.releasedCount >= 1, `Expected releasedCount >= 1, got ${bulkRel.json?.releasedCount}`);
+            assert.equal(bulkRel.json?.remainingCount, 0, 'Expected remainingCount=0 after release-idle');
+
+            // Synthetic non-loadSession ACP test to deterministically verify local carryover summary injection
+            const mockAcpFile = path.join(tempRoot, 'mock-acp-nolambda.mjs');
+            fs.writeFileSync(
+              mockAcpFile,
+              `import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+let seq = 0;
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false }, agentInfo: { name: 'mock-no-load', version: '1.0.0' } } });
+  } else if (msg.method === 'session/new') {
+    seq += 1;
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'mock-sess-' + seq } });
+  } else if (msg.method === 'session/prompt') {
+    const promptText = msg.params?.prompt?.[0]?.text ?? '';
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ECHO:' + promptText } } } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+              'utf8',
+            );
+            const mockId = 'mock-wake-noload';
+            let mockSid = '';
+            try {
+              const saveMock = await fetchJson(daemon.baseUrl, '/api/custom-agents', {
+                method: 'POST',
+                token: daemon.info.token,
+                body: { id: mockId, name: 'Mock NoLoad', command: process.execPath, args: [mockAcpFile], defaultPermissionMode: 'yolo', enabled: true },
+              });
+              assert.equal(saveMock.status, 200, `Failed to register mock custom agent (${saveMock.status})`);
+
+              const mc = await fetchJson(daemon.baseUrl, '/api/sessions', {
+                method: 'POST',
+                token: daemon.info.token,
+                body: { cwd: tempWorkDir, agentId: mockId, modelId: 'default', permissionMode: 'yolo', title: 'Mock Wake Carryover' },
+              });
+              assert.equal(mc.status, 200);
+              mockSid = mc.json.session.id;
+
+              for (let i = 0; i < 30; i += 1) {
+                const evR = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(mockSid)}/events?after=0`, { token: daemon.info.token });
+                if (evR.json?.session?.status === 'ready') break;
+                await sleep(150);
+              }
+              await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(mockSid)}/prompt`, {
+                method: 'POST',
+                token: daemon.info.token,
+                body: { text: 'Remember secret token ZETA_42', mode: 'auto' },
+              });
+              for (let i = 0; i < 30; i += 1) {
+                const evR = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(mockSid)}/events?after=0`, { token: daemon.info.token });
+                if (evR.json?.events?.some((e) => e.event?.type === 'turn_done') && evR.json?.session?.status === 'ready') break;
+                await sleep(150);
+              }
+
+              const mRel = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(mockSid)}/release`, {
+                method: 'POST',
+                token: daemon.info.token,
+              });
+              assert.equal(mRel.status, 200);
+              assert.equal(mRel.json?.released, true);
+
+              await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(mockSid)}/prompt`, {
+                method: 'POST',
+                token: daemon.info.token,
+                body: { text: 'What was the secret token?', mode: 'auto' },
+              });
+              let mockEvents = [];
+              for (let i = 0; i < 40; i += 1) {
+                const evR = await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(mockSid)}/events?after=0`, { token: daemon.info.token });
+                mockEvents = evR.json?.events ?? [];
+                if (mockEvents.filter((e) => e.event?.type === 'turn_done').length >= 2 && evR.json?.session?.status === 'ready') break;
+                await sleep(150);
+              }
+              const mockText = mockEvents.filter((e) => e.event?.type === 'text_delta').map((e) => e.event.text).join('\n');
+              assert.ok(mockText.includes('[AHA 会话唤醒上下文摘要]'), 'Mock non-loadSession runner did not receive wake summary header');
+              assert.ok(mockText.includes('ZETA_42'), 'Mock non-loadSession runner summary missing turn-1 secret token ZETA_42');
+              assert.ok(
+                mockEvents.some((e) => e.event?.type === 'info' && String(e.event.message || '').includes('自动补注入最近对话摘要')),
+                'Missing summary carryover info notice on non-loadSession wake',
+              );
+            } finally {
+              if (mockSid) {
+                await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(mockSid)}`, { method: 'DELETE', token: daemon.info.token }).catch(() => {});
+              }
+              await fetchJson(daemon.baseUrl, `/api/custom-agents/${encodeURIComponent(mockId)}`, { method: 'DELETE', token: daemon.info.token }).catch(() => {});
+            }
+
+            const note = skippedReasons.length ? ` (after fallback: ${skippedReasons.join('; ')})` : '';
+            record(
+              'Process settings, manual release & wake-up carryover',
+              'PASS',
+              `${rAgent.id}: settings 15m/wake=true, release->stopped, wake->WAKE_OK + non-loadSession summary carryover ZETA_42 verified, release-idle=0 remaining${note}`,
+            );
+            passedRelease = true;
+            break;
+          } finally {
+            if (rSid) {
+              await fetchJson(daemon.baseUrl, `/api/sessions/${encodeURIComponent(rSid)}`, {
+                method: 'DELETE',
+                token: daemon.info.token,
+                timeoutMs: 5000,
+              }).catch(() => {});
+            }
+          }
+        }
+
+        if (!passedRelease) {
+          record(
+            'Process settings, manual release & wake-up carryover',
+            'SKIP',
+            `Settings verified; all candidates timed out/auth (${skippedReasons.join('; ')})`,
+          );
+        }
+      }
+    } catch (e) {
+      record('Process settings, manual release & wake-up carryover', 'FAIL', e instanceof Error ? e.message : String(e));
+    }
+
     // 9. Verify dist/hook.mjs Stop hook
     try {
       const elapsedMs = await runHookTest(tempDataDir);
@@ -1543,7 +1904,7 @@ async function main() {
       const init = await mcp.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'aha-verify', version: '0.3.2' },
+        clientInfo: { name: 'aha-verify', version: '0.3.3' },
       });
       assert.ok(init?.serverInfo?.name, 'MCP initialize missing serverInfo.name');
       mcp.notify('notifications/initialized', {});

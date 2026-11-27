@@ -3,6 +3,7 @@ import type {
   AgentDescriptor,
   CustomAgentConfig,
   PermissionMode,
+  ProcessSettings,
   UpdateStatus,
 } from '../../../shared/types.ts';
 import { agentVisual, formatRelativeTime, PERMISSION_MODES } from '../lib/agents.ts';
@@ -14,6 +15,8 @@ interface SettingsModalProps {
   customAgents: CustomAgentConfig[];
   selectedCwd: string;
   updateStatus: UpdateStatus | null;
+  processSettings: ProcessSettings;
+  activeRunnerCount: number;
   onClose: () => void;
   onProbeAgent: (id: string) => Promise<void>;
   onProbeAllAgents: () => Promise<void>;
@@ -21,6 +24,8 @@ interface SettingsModalProps {
   onCheckUpdates: () => Promise<void>;
   onToggleAutoUpdate: (autoCheck: boolean) => Promise<void>;
   onApplyUpdate: () => Promise<void>;
+  onUpdateProcessSettings: (patch: Partial<ProcessSettings>) => Promise<void>;
+  onReleaseAllIdle: () => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -111,6 +116,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   customAgents,
   selectedCwd,
   updateStatus,
+  processSettings,
+  activeRunnerCount,
   onClose,
   onProbeAgent,
   onProbeAllAgents,
@@ -118,13 +125,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCheckUpdates,
   onToggleAutoUpdate,
   onApplyUpdate,
+  onUpdateProcessSettings,
+  onReleaseAllIdle,
   onToast,
 }) => {
-  const [tab, setTab] = useState<'custom' | 'builtin' | 'update'>('custom');
+  const [tab, setTab] = useState<'custom' | 'builtin' | 'process' | 'update'>('custom');
   const [probingAll, setProbingAll] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [togglingAutoCheck, setTogglingAutoCheck] = useState(false);
+  const [releasingIdle, setReleasingIdle] = useState(false);
 
   // Form state for add/edit custom ACP agent
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -343,8 +353,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const isUpdating = Boolean(applyingUpdate || updateStatus?.updating);
   const repoUrl = updateStatus?.repoUrl || DEFAULT_REPO_URL;
   const repoLabel = formatRepoLabel(repoUrl);
-  const currentVersion = updateStatus?.currentVersion || '0.3.0';
+  const currentVersion = updateStatus?.currentVersion || '0.3.3';
   const canSelfUpdate = updateStatus ? updateStatus.canSelfUpdate : true;
+
+  const handleReleaseIdleClick = async () => {
+    if (releasingIdle) return;
+    setReleasingIdle(true);
+    try {
+      await onReleaseAllIdle();
+    } finally {
+      setReleasingIdle(false);
+    }
+  };
 
   return (
     <div
@@ -371,6 +391,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onClick={() => setTab('builtin')}
               >
                 内置 CLIs ({builtinAgents.filter((a) => a.installed).length}/{builtinAgents.length})
+              </button>
+              <button
+                type="button"
+                className={`aha-tab ${tab === 'process' ? 'active' : ''}`}
+                onClick={() => setTab('process')}
+                title="后台 Agent 进程空闲自动释放与唤醒策略"
+              >
+                ⚡ 进程{activeRunnerCount > 0 ? ` (${activeRunnerCount})` : ''}
               </button>
               <button
                 type="button"
@@ -583,6 +611,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span style={{ fontSize: 11.5, color: 'var(--aha-fg-3)', marginLeft: 'auto' }}>
                   更新完成后请刷新 MCP / 重开 AHA 面板
                 </span>
+              </div>
+            </div>
+          ) : tab === 'process' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="aha-settings-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>当前活跃后台 Agent 进程</span>
+                    <span className={`aha-pill ${activeRunnerCount > 0 ? 'aha-pill-info' : ''}`}>
+                      {activeRunnerCount} 个
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 11.5, color: 'var(--aha-fg-3)' }}>
+                    仅空闲就绪（ready）且无排队任务的会话会被释放；运行中或等待审批的会话不会被中断。归档会话会自动释放空闲进程。
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="aha-btn aha-btn-sm"
+                  disabled={releasingIdle || activeRunnerCount === 0}
+                  onClick={() => void handleReleaseIdleClick()}
+                >
+                  {releasingIdle ? '释放中…' : '💤 释放全部空闲进程'}
+                </button>
+              </div>
+
+              <div className="aha-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{ fontWeight: 550, fontSize: 12.5 }}>空闲自动休眠释放时长</span>
+                    <span style={{ fontSize: 11.5, color: 'var(--aha-fg-3)' }}>
+                      超过该时长无新消息或事件活动的会话，将自动释放底层子进程，下次发消息时自动唤醒。
+                    </span>
+                  </div>
+                  <select
+                    className="aha-select"
+                    value={String(processSettings.idleTimeoutMinutes)}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val)) {
+                        void onUpdateProcessSettings({ idleTimeoutMinutes: val });
+                      }
+                    }}
+                    style={{ width: 150, fontSize: 12 }}
+                  >
+                    <option value="0">关闭自动释放</option>
+                    <option value="5">5 分钟</option>
+                    <option value="15">15 分钟（默认）</option>
+                    <option value="30">30 分钟</option>
+                    <option value="60">60 分钟</option>
+                    <option value="120">120 分钟</option>
+                  </select>
+                </div>
+
+                <label className="aha-update-toggle" style={{ paddingTop: 6, borderTop: '1px solid var(--aha-border)' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(processSettings.injectSummaryOnWake)}
+                    onChange={(e) =>
+                      void onUpdateProcessSettings({ injectSummaryOnWake: e.target.checked })
+                    }
+                  />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{ fontWeight: 550, fontSize: 12.5 }}>
+                      唤醒时自动补注入本地对话摘要（当 Agent 不支持 session/load 时）
+                    </span>
+                    <span style={{ fontSize: 11.5, color: 'var(--aha-fg-3)' }}>
+                      Claude Code 与支持原生 session/load 的 ACP Agent 会直接恢复原生上下文；不支持的 ACP Agent 唤醒时会自动附带最近几轮摘要。
+                    </span>
+                  </div>
+                </label>
               </div>
             </div>
           ) : tab === 'builtin' ? (

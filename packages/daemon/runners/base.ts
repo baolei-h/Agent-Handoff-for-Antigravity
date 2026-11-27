@@ -19,6 +19,7 @@ export interface StartInfo {
   currentEffort?: string;
   agentInfo?: { name?: string; title?: string; version?: string };
   commands: SlashCommand[];
+  resumed?: boolean;
 }
 
 export interface SetModelOptions {

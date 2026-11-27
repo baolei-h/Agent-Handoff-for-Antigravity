@@ -66,7 +66,7 @@ export function statusLabel(status: SessionStatus): string {
     case 'error':
       return '错误';
     case 'stopped':
-      return '已停止';
+      return '已休眠';
     default:
       return status;
   }

@@ -17,6 +17,7 @@ import type {
   ModelPrefs,
   NativeSessionInfo,
   PermissionMode,
+  ProcessSettings,
   PushMessage,
   QueuedPrompt,
   SessionRecord,
@@ -190,7 +191,7 @@ export class AhaClient {
   private hintListeners = new Set<(hint: ToolHint) => void>();
 
   constructor() {
-    this.app = new App({ name: 'AHA', version: '0.3.2' }, {});
+    this.app = new App({ name: 'AHA', version: '0.3.3' }, {});
 
     // Register all host handlers BEFORE calling app.connect()
     this.app.ontoolinput = (params) => {
@@ -553,6 +554,32 @@ export class AhaClient {
       `/api/sessions/${encodeURIComponent(id)}/queue/${encodeURIComponent(promptId)}/send-now`,
       {},
     );
+  }
+
+  releaseSession(
+    id: string,
+  ): Promise<{ ok: boolean; released: boolean; session: SessionRecord; activeRunnerCount: number }> {
+    return this.api('POST', `/api/sessions/${encodeURIComponent(id)}/release`, {});
+  }
+
+  releaseAllIdleProcesses(): Promise<{
+    ok: boolean;
+    releasedIds: string[];
+    releasedCount: number;
+    remainingCount: number;
+    sessions: SessionRecord[];
+  }> {
+    return this.api('POST', '/api/processes/release-idle', {});
+  }
+
+  getProcessSettings(): Promise<{ processSettings: ProcessSettings; activeRunnerCount: number }> {
+    return this.api('GET', '/api/settings/process');
+  }
+
+  setProcessSettings(
+    patch: Partial<ProcessSettings>,
+  ): Promise<{ processSettings: ProcessSettings; activeRunnerCount: number }> {
+    return this.api('POST', '/api/settings/process', patch);
   }
 
   cancelSession(id: string): Promise<{ ok: boolean }> {

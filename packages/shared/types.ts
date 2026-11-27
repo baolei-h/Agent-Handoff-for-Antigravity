@@ -102,6 +102,8 @@ export interface SessionRecord {
   pendingModelId?: string;
   pendingEffort?: string;
   queuedPrompts?: QueuedPrompt[];
+  runnerAlive?: boolean;
+  hibernatedAt?: number;
   lastError?: string;
 }
 
@@ -217,6 +219,13 @@ export interface UpdateStatus {
   sourceDir?: string;
 }
 
+export interface ProcessSettings {
+  /** Auto-release idle agent subprocess after this many minutes (0 = disabled, default 15). */
+  idleTimeoutMinutes: number;
+  /** When waking a hibernated session whose runner does not support native session/load, inject a brief local history summary. */
+  injectSummaryOnWake: boolean;
+}
+
 export interface Bootstrap {
   agents: AgentDescriptor[];
   sessions: SessionRecord[];
@@ -229,4 +238,6 @@ export interface Bootstrap {
   customAgents: CustomAgentConfig[];
   drafts: Record<string, string>;
   update: UpdateStatus;
+  processSettings: ProcessSettings;
+  activeRunnerCount: number;
 }

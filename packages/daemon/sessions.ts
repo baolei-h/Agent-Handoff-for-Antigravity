@@ -7,6 +7,7 @@ import type {
   Bootstrap,
   ModelPrefs,
   PermissionMode,
+  ProcessSettings,
   PushMessage,
   QueuedPrompt,
   SessionRecord,
@@ -70,6 +71,11 @@ const MAX_RING_SIZE = 500;
 const MAX_WORKSPACES = 20;
 const MAX_RECENTS_PER_AGENT = 12;
 const MAX_QUEUED_PROMPTS = 20;
+const DEFAULT_IDLE_TIMEOUT_MINUTES = 15;
+const IDLE_SWEEP_INTERVAL_MS = 30_000;
+const PROCESS_SETTINGS_KV_KEY = 'process_settings';
+const MAX_CARRYOVER_TURNS = 6;
+const MAX_CARRYOVER_CHARS = 4500;
 
 function isExistingDir(p: string): boolean {
   try {
@@ -114,6 +120,9 @@ export class SessionManager {
   private runningTurns = new Set<string>();
   private manualCancelSessions = new Set<string>();
   private interruptCancelSessions = new Set<string>();
+  private lastActivityAt = new Map<string, number>();
+  private pendingCarryoverSummary = new Map<string, string>();
+  private idleTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly store: Store,
@@ -121,10 +130,31 @@ export class SessionManager {
   ) {
     // Normalize any sessions left mid-flight from a previous daemon run.
     for (const s of this.store.listSessions()) {
-      if (s.status === 'starting' || s.status === 'running' || s.status === 'waiting_approval') {
-        this.store.upsertSession({ ...s, status: 'stopped', updatedAt: Date.now() });
+      if (s.status === 'starting' || s.status === 'running' || s.status === 'waiting_approval' || s.runnerAlive) {
+        const { runnerAlive: _ignored, ...rest } = s;
+        this.store.upsertSession({
+          ...rest,
+          status: s.status === 'ready' || s.status === 'error' || s.status === 'stopped' ? s.status : 'stopped',
+          updatedAt: Date.now(),
+        });
       }
     }
+    this.startIdleSweepTimer();
+  }
+
+  private startIdleSweepTimer(): void {
+    if (this.idleTimer) return;
+    this.idleTimer = setInterval(() => {
+      try {
+        const mins = this.getProcessSettings().idleTimeoutMinutes;
+        if (mins > 0) {
+          this.releaseIdleSessions({ minIdleMs: mins * 60_000, reason: 'idle' });
+        }
+      } catch {
+        /* ignore sweep error */
+      }
+    }, IDLE_SWEEP_INTERVAL_MS);
+    this.idleTimer.unref();
   }
 
   get currentCursor(): number {
@@ -199,7 +229,15 @@ export class SessionManager {
     this.publish({ cursor: this.cursor, type: 'update_status', update });
   }
 
+  private decorateSession(s: SessionRecord): SessionRecord {
+    return {
+      ...s,
+      runnerAlive: Boolean(this.runners.get(s.id)?.alive),
+    };
+  }
+
   private emitEvent(sessionId: string, event: StreamEvent): void {
+    this.lastActivityAt.set(sessionId, Date.now());
     const { seq, offset } = this.store.appendEvent(sessionId, event);
     const ts = Date.now();
     this.cursor += 1;
@@ -209,11 +247,14 @@ export class SessionManager {
   private updateSession(sessionId: string, patch: Partial<SessionRecord>): SessionRecord | undefined {
     const cur = this.store.getSession(sessionId);
     if (!cur) return undefined;
-    const next: SessionRecord = { ...cur, ...patch, updatedAt: Date.now() };
-    this.store.upsertSession(next);
+    const { runnerAlive: _ignoredCur, ...cleanCur } = cur;
+    const { runnerAlive: _ignoredPatch, ...cleanPatch } = patch;
+    const persisted: SessionRecord = { ...cleanCur, ...cleanPatch, updatedAt: Date.now() };
+    this.store.upsertSession(persisted);
+    const decorated = this.decorateSession(persisted);
     this.cursor += 1;
-    this.publish({ cursor: this.cursor, sessionId, patch: next });
-    return next;
+    this.publish({ cursor: this.cursor, sessionId, patch: decorated });
+    return decorated;
   }
 
   // ---- workspaces ----
@@ -309,21 +350,60 @@ export class SessionManager {
     this.store.setKv('drafts', drafts);
   }
 
-  // ---- read APIs ----
+  // ---- process lifecycle settings & read APIs ----
+
+  getProcessSettings(): ProcessSettings {
+    const raw = this.store.getKv<Partial<ProcessSettings>>(PROCESS_SETTINGS_KV_KEY, {});
+    const rawMins =
+      typeof raw?.idleTimeoutMinutes === 'number' && Number.isFinite(raw.idleTimeoutMinutes)
+        ? Math.round(raw.idleTimeoutMinutes)
+        : DEFAULT_IDLE_TIMEOUT_MINUTES;
+    const idleTimeoutMinutes = Math.max(0, Math.min(1440, rawMins));
+    const injectSummaryOnWake =
+      typeof raw?.injectSummaryOnWake === 'boolean' ? raw.injectSummaryOnWake : true;
+    return { idleTimeoutMinutes, injectSummaryOnWake };
+  }
+
+  setProcessSettings(patch: Partial<ProcessSettings>): ProcessSettings {
+    const cur = this.getProcessSettings();
+    const nextMins =
+      typeof patch.idleTimeoutMinutes === 'number' && Number.isFinite(patch.idleTimeoutMinutes)
+        ? Math.max(0, Math.min(1440, Math.round(patch.idleTimeoutMinutes)))
+        : cur.idleTimeoutMinutes;
+    const nextInject =
+      typeof patch.injectSummaryOnWake === 'boolean'
+        ? patch.injectSummaryOnWake
+        : cur.injectSummaryOnWake;
+    const next: ProcessSettings = {
+      idleTimeoutMinutes: nextMins,
+      injectSummaryOnWake: nextInject,
+    };
+    this.store.setKv(PROCESS_SETTINGS_KV_KEY, next);
+    return next;
+  }
+
+  getActiveRunnerCount(): number {
+    let n = 0;
+    for (const r of this.runners.values()) {
+      if (r.alive) n += 1;
+    }
+    return n;
+  }
 
   listSessions(): SessionRecord[] {
-    return this.store.listSessions();
+    return this.store.listSessions().map((s) => this.decorateSession(s));
   }
 
   getSession(sessionId: string): SessionRecord | undefined {
-    return this.store.getSession(sessionId);
+    const s = this.store.getSession(sessionId);
+    return s ? this.decorateSession(s) : undefined;
   }
 
   getSessionEvents(sessionId: string, after = 0): { session: SessionRecord; events: StoredEvent[] } {
     const session = this.store.getSession(sessionId);
     if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
     const safeAfter = Number.isFinite(after) && after >= 0 ? Math.floor(after) : 0;
-    return { session, events: this.store.listEvents(sessionId, safeAfter) };
+    return { session: this.decorateSession(session), events: this.store.listEvents(sessionId, safeAfter) };
   }
 
   async getBootstrap(version: string, update: UpdateStatus): Promise<Bootstrap> {
@@ -340,7 +420,63 @@ export class SessionManager {
       customAgents: this.discovery.listCustomAgentsSanitized(),
       drafts: this.getDrafts(),
       update,
+      processSettings: this.getProcessSettings(),
+      activeRunnerCount: this.getActiveRunnerCount(),
     };
+  }
+
+  private buildLocalCarryoverSummary(sessionId: string): string | null {
+    const session = this.store.getSession(sessionId);
+    if (!session) return null;
+    const events = this.store.listEvents(sessionId, 0);
+    const turns: Array<{ user: string; assistant: string; tools: string[] }> = [];
+    let curTurn: { user: string; assistant: string; tools: string[] } | null = null;
+
+    for (const item of events) {
+      const ev = item.event;
+      if (ev.type === 'turn_start') {
+        if (curTurn && (curTurn.assistant.trim() || curTurn.tools.length > 0)) {
+          turns.push(curTurn);
+        }
+        curTurn = { user: ev.text.trim(), assistant: '', tools: [] };
+      } else if (ev.type === 'text_delta' && curTurn) {
+        curTurn.assistant += ev.text;
+      } else if (ev.type === 'tool_start' && curTurn) {
+        if (curTurn.tools.length < 6 && ev.title) curTurn.tools.push(ev.title);
+      } else if (ev.type === 'turn_done' && curTurn) {
+        turns.push(curTurn);
+        curTurn = null;
+      }
+    }
+
+    const recent = turns.slice(-MAX_CARRYOVER_TURNS);
+    if (!recent.length) return null;
+
+    const clip = (text: string, max: number) => {
+      const clean = text.replace(/\s+/g, ' ').trim();
+      return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+    };
+
+    const lines: string[] = [
+      '[AHA 会话唤醒上下文摘要]',
+      '此会话此前已休眠释放后台进程，当前 Agent 不支持原生 session/load 恢复。以下为本会话最近的对话记录摘要，请在此上下文基础上继续处理用户的最新指令：',
+      `工作目录: ${session.cwd}`,
+      '',
+    ];
+
+    recent.forEach((t, idx) => {
+      lines.push(`${idx + 1}. 用户: ${clip(t.user, 280)}`);
+      if (t.tools.length) {
+        lines.push(`   调用工具: ${t.tools.join(', ')}`);
+      }
+      if (t.assistant.trim()) {
+        lines.push(`   助手: ${clip(t.assistant, 500)}`);
+      }
+    });
+
+    lines.push('---', '以下是用户最新消息：');
+    const summary = lines.join('\n');
+    return summary.length > MAX_CARRYOVER_CHARS ? summary.slice(0, MAX_CARRYOVER_CHARS) : summary;
   }
 
   // ---- runner lifecycle ----
@@ -407,6 +543,7 @@ export class SessionManager {
       this.runners.set(sessionId, runner);
 
       try {
+        const hadPriorTurn = this.store.listEvents(sessionId, 0).some((e) => e.event.type === 'turn_done');
         const resolved = this.discovery.resolveModelSelection(session.agentId, session.modelId, session.effort);
         const info = await runner.start({
           cwd: session.cwd,
@@ -427,16 +564,35 @@ export class SessionManager {
 
         const latest = this.store.getSession(sessionId)!;
         const effectiveEffort = info.currentEffort ?? latest.effectiveEffort;
+        this.lastActivityAt.set(sessionId, Date.now());
         this.updateSession(sessionId, {
           externalSessionId: info.externalSessionId ?? latest.externalSessionId,
           effectiveModel: info.currentModelId ?? latest.effectiveModel,
           ...(effectiveEffort !== undefined ? { effectiveEffort } : {}),
           status: 'ready',
+          hibernatedAt: undefined,
           lastError: undefined,
         });
         this.emitEvent(sessionId, { type: 'status', status: 'ready' });
         if (info.commands.length) {
           this.emitEvent(sessionId, { type: 'commands', commands: info.commands });
+        }
+        if (hadPriorTurn) {
+          if (!info.resumed && this.getProcessSettings().injectSummaryOnWake) {
+            const summary = this.buildLocalCarryoverSummary(sessionId);
+            if (summary) {
+              this.pendingCarryoverSummary.set(sessionId, summary);
+              this.emitEvent(sessionId, {
+                type: 'info',
+                message: '后台进程已唤醒（该 Agent 不支持原生 session/load，已自动补注入最近对话摘要）。',
+              });
+            }
+          } else if (info.resumed) {
+            this.emitEvent(sessionId, {
+              type: 'info',
+              message: '后台进程已唤醒并恢复原生会话上下文。',
+            });
+          }
         }
         return runner;
       } catch (e) {
@@ -589,7 +745,11 @@ export class SessionManager {
     if (patch.archived !== undefined) {
       nextPatch.archived = Boolean(patch.archived);
     }
-    return this.updateSession(sessionId, nextPatch)!;
+    const updated = this.updateSession(sessionId, nextPatch)!;
+    if (patch.archived === true) {
+      this.releaseSession(sessionId, { reason: 'archive' });
+    }
+    return this.getSession(sessionId) ?? updated;
   }
 
   createSession(input: CreateSessionInput): SessionRecord {
@@ -684,12 +844,18 @@ export class SessionManager {
         const runner = await this.startRunner(sessionId);
         if (!this.store.getSession(sessionId)) return;
 
+        this.lastActivityAt.set(sessionId, Date.now());
         this.updateSession(sessionId, { status: 'running', lastError: undefined });
         this.emitEvent(sessionId, { type: 'status', status: 'running' });
 
-        await runner.prompt(promptText);
+        const carryover = this.pendingCarryoverSummary.get(sessionId);
+        if (carryover) this.pendingCarryoverSummary.delete(sessionId);
+        const promptPayload = carryover ? `${carryover}\n${promptText}` : promptText;
+
+        await runner.prompt(promptPayload);
 
         if (this.store.getSession(sessionId)) {
+          this.lastActivityAt.set(sessionId, Date.now());
           const nextStatus: SessionStatus = runner.alive ? 'ready' : 'stopped';
           this.updateSession(sessionId, { status: nextStatus });
           this.emitEvent(sessionId, { type: 'status', status: nextStatus });
@@ -852,7 +1018,110 @@ export class SessionManager {
     if (!approvalId) throw new HttpError(400, 'approvalId is required');
     const runner = this.runners.get(sessionId);
     if (!runner?.alive) throw new HttpError(409, 'Session runner is not active');
+    this.lastActivityAt.set(sessionId, Date.now());
     runner.resolveApproval(approvalId, optionId ?? null);
+  }
+
+  releaseSession(
+    sessionId: string,
+    opts?: { reason?: 'manual' | 'idle' | 'archive' },
+  ): { released: boolean; session: SessionRecord; activeRunnerCount: number } {
+    const session = this.store.getSession(sessionId);
+    if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+    const reason = opts?.reason ?? 'manual';
+
+    const busy =
+      this.runningTurns.has(sessionId) ||
+      this.startPromises.has(sessionId) ||
+      session.status === 'running' ||
+      session.status === 'waiting_approval' ||
+      (session.queuedPrompts?.length ?? 0) > 0;
+
+    if (busy) {
+      if (reason === 'manual') {
+        throw new HttpError(409, '该会话正在运行、等待审批或有待发队列，请先停止后再释放进程。');
+      }
+      return {
+        released: false,
+        session: this.decorateSession(session),
+        activeRunnerCount: this.getActiveRunnerCount(),
+      };
+    }
+
+    const runner = this.runners.get(sessionId);
+    const wasAlive = Boolean(runner?.alive);
+    this.runners.delete(sessionId);
+    this.lastActivityAt.delete(sessionId);
+    this.pendingCarryoverSummary.delete(sessionId);
+    if (runner) {
+      try {
+        runner.dispose();
+      } catch {
+        /* ignore */
+      }
+    }
+
+    if (!wasAlive && session.status === 'stopped') {
+      return {
+        released: false,
+        session: this.decorateSession(session),
+        activeRunnerCount: this.getActiveRunnerCount(),
+      };
+    }
+
+    const updated = this.updateSession(sessionId, {
+      status: 'stopped',
+      hibernatedAt: Date.now(),
+    })!;
+    this.emitEvent(sessionId, { type: 'status', status: 'stopped' });
+
+    if (wasAlive) {
+      const msg =
+        reason === 'idle'
+          ? `后台进程已因长时间空闲自动休眠释放（${this.getProcessSettings().idleTimeoutMinutes} 分钟），下次发送消息将自动唤醒。`
+          : reason === 'archive'
+            ? '会话已归档并释放后台进程，下次发送消息将自动唤醒。'
+            : '已手动释放后台进程进入休眠，下次发送消息将自动唤醒。';
+      this.emitEvent(sessionId, { type: 'info', message: msg });
+    }
+
+    return {
+      released: wasAlive,
+      session: updated,
+      activeRunnerCount: this.getActiveRunnerCount(),
+    };
+  }
+
+  releaseIdleSessions(opts?: {
+    minIdleMs?: number;
+    reason?: 'idle' | 'manual';
+  }): { releasedIds: string[]; releasedCount: number; remainingCount: number } {
+    const minIdleMs = Math.max(0, opts?.minIdleMs ?? 0);
+    const reason = opts?.reason ?? 'idle';
+    const now = Date.now();
+    const releasedIds: string[] = [];
+
+    for (const [id, runner] of [...this.runners.entries()]) {
+      if (!runner.alive) {
+        this.runners.delete(id);
+        continue;
+      }
+      if (this.runningTurns.has(id) || this.startPromises.has(id)) continue;
+      const session = this.store.getSession(id);
+      if (!session || session.status !== 'ready' || (session.queuedPrompts?.length ?? 0) > 0) {
+        continue;
+      }
+      const last = this.lastActivityAt.get(id) ?? session.updatedAt ?? session.createdAt;
+      if (now - last < minIdleMs) continue;
+      const res = this.releaseSession(id, { reason });
+      if (res.released) releasedIds.push(id);
+    }
+
+    return {
+      releasedIds,
+      releasedCount: releasedIds.length,
+      remainingCount: this.getActiveRunnerCount(),
+    };
   }
 
   deleteSession(sessionId: string): void {
@@ -865,6 +1134,8 @@ export class SessionManager {
     this.runningTurns.delete(sessionId);
     this.manualCancelSessions.delete(sessionId);
     this.interruptCancelSessions.delete(sessionId);
+    this.lastActivityAt.delete(sessionId);
+    this.pendingCarryoverSummary.delete(sessionId);
     this.store.deleteSession(sessionId);
     const drafts = this.getDrafts();
     if (sessionId in drafts) {
@@ -874,6 +1145,10 @@ export class SessionManager {
   }
 
   disposeAll(): void {
+    if (this.idleTimer) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = undefined;
+    }
     for (const [id, runner] of this.runners) {
       this.runners.delete(id);
       try {
@@ -886,6 +1161,8 @@ export class SessionManager {
     this.runningTurns.clear();
     this.manualCancelSessions.clear();
     this.interruptCancelSessions.clear();
+    this.lastActivityAt.clear();
+    this.pendingCarryoverSummary.clear();
     this.wakePollers();
   }
 }

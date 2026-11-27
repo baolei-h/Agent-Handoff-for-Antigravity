@@ -47,6 +47,9 @@ interface WorkbenchProps {
   onProbeAllAgents: () => Promise<void>;
   onRefreshNative: () => Promise<void>;
   onSendContextBack: (text: string) => Promise<void>;
+  activeRunnerCount: number;
+  onReleaseSession: (id: string) => Promise<void>;
+  onReleaseAllIdle: () => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -86,6 +89,9 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   onProbeAllAgents,
   onRefreshNative,
   onSendContextBack,
+  activeRunnerCount,
+  onReleaseSession,
+  onReleaseAllIdle,
   onToast,
 }) => {
   const [launcherMode, setLauncherMode] = useState<'new' | 'handoff'>('new');
@@ -364,6 +370,18 @@ export const Workbench: React.FC<WorkbenchProps> = ({
             >
               {s.archived ? '📂 取消归档' : '📦 归档'}
             </button>
+            {s.runnerAlive && s.status === 'ready' && (
+              <button
+                type="button"
+                className="aha-card-menu-item"
+                onClick={() => {
+                  setOpenMenuId(null);
+                  void onReleaseSession(s.id);
+                }}
+              >
+                💤 释放进程 (休眠)
+              </button>
+            )}
             <button
               type="button"
               className="aha-card-menu-item danger"
@@ -622,6 +640,16 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               本地 CLIs ({agents.filter((a) => a.installed).length}/{agents.length})
             </span>
             <div style={{ display: 'flex', gap: 4 }}>
+              {activeRunnerCount > 0 && (
+                <button
+                  type="button"
+                  className="aha-btn aha-btn-ghost aha-btn-xs"
+                  onClick={() => void onReleaseAllIdle()}
+                  title={`当前有 ${activeRunnerCount} 个活跃 Agent 进程，点击释放全部空闲进程`}
+                >
+                  💤 {activeRunnerCount}
+                </button>
+              )}
               <button
                 type="button"
                 className="aha-btn aha-btn-ghost aha-btn-xs"
@@ -689,6 +717,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
             onToggleRightPane={() => setRightOpen((o) => !o)}
             canUpdateContext={canUpdateContext}
             onSendContextBack={onSendContextBack}
+            onReleaseSession={onReleaseSession}
             onToast={onToast}
           />
         ) : (

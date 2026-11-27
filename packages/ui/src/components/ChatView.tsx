@@ -28,6 +28,7 @@ interface ChatViewProps {
   onToggleRightPane?: () => void;
   canUpdateContext?: boolean;
   onSendContextBack?: (summary: string) => Promise<void>;
+  onReleaseSession?: (id: string) => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -79,6 +80,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onToggleRightPane,
   canUpdateContext = false,
   onSendContextBack,
+  onReleaseSession,
   onToast,
 }) => {
   const [sending, setSending] = useState(false);
@@ -526,6 +528,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
               disabled={cancelling}
             >
               {cancelling ? '停止中…' : '停止'}
+            </button>
+          )}
+          {onReleaseSession && session.runnerAlive && !isActiveTurn && (
+            <button
+              type="button"
+              className="aha-btn aha-btn-sm"
+              onClick={() => void onReleaseSession(session.id)}
+              title="手动释放该会话后台进程以节省内存，下次发消息自动唤醒"
+            >
+              💤 休眠
             </button>
           )}
           {onSendContextBack && canUpdateContext && (

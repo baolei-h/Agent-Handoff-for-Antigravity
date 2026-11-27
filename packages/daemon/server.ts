@@ -11,7 +11,7 @@ import { HttpError, type SessionManager } from './sessions.ts';
 import type { Updater } from './updater.ts';
 import { browseDir, gitDiff, gitStatus, listDir, makeDir, readFileContent } from './workspace.ts';
 
-export const DAEMON_VERSION = '0.3.2';
+export const DAEMON_VERSION = '0.3.3';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 export interface DaemonInfo {
@@ -324,6 +324,38 @@ export async function startDaemonServer(deps: {
         const optionId = body?.optionId === null || body?.optionId === undefined ? null : String(body.optionId);
         sessions.approve(id, approvalId, optionId);
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      const sessReleaseMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/release$/);
+      if (method === 'POST' && sessReleaseMatch) {
+        const id = decodeSegment(sessReleaseMatch[1]);
+        const result = sessions.releaseSession(id, { reason: 'manual' });
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/processes/release-idle') {
+        const result = sessions.releaseIdleSessions({ minIdleMs: 0, reason: 'manual' });
+        sendJson(res, 200, { ok: true, ...result, sessions: sessions.listSessions() });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/settings/process') {
+        sendJson(res, 200, {
+          processSettings: sessions.getProcessSettings(),
+          activeRunnerCount: sessions.getActiveRunnerCount(),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/settings/process') {
+        const body = await readJsonBody(req);
+        const processSettings = sessions.setProcessSettings(body ?? {});
+        sendJson(res, 200, {
+          processSettings,
+          activeRunnerCount: sessions.getActiveRunnerCount(),
+        });
         return;
       }
 

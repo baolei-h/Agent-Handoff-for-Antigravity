@@ -122,6 +122,7 @@ export class ClaudeRunner implements Runner {
       currentModelId: this.currentModel,
       currentEffort: this.currentEffort,
       commands: this.commands,
+      resumed: Boolean(opts.resumeId),
     };
   }
 

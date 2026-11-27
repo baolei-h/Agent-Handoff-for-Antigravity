@@ -52,7 +52,7 @@ fs.copyFileSync(path.join(DIST_SRC, 'daemon.mjs'), sidecarDaemon);
 console.log(`[deploy:plugin] ${path.relative(TARGET, sidecarDaemon)}`);
 
 // 4. Write install-meta.json into deployed <plugin>/dist/ for auto-update checks & self-update.
-let pluginVersion = '0.3.2';
+let pluginVersion = '0.3.3';
 try {
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_SRC, 'plugin.json'), 'utf8'));
   if (typeof manifest?.version === 'string' && manifest.version.trim()) {

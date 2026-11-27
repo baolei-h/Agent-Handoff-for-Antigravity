@@ -5,6 +5,7 @@ import type {
   LiveEnvelope,
   ModelPrefs,
   NativeSessionInfo,
+  ProcessSettings,
   PushMessage,
   SessionRecord,
   StoredEvent,
@@ -115,6 +116,10 @@ interface ToastState {
 }
 
 const EMPTY_PREFS: ModelPrefs = { favorites: {}, recents: {} };
+const DEFAULT_PROCESS_SETTINGS: ProcessSettings = {
+  idleTimeoutMinutes: 15,
+  injectSummaryOnWake: true,
+};
 
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'workbench' | 'aux'>(detectInitialView);
@@ -133,6 +138,7 @@ export const App: React.FC = () => {
   const [eventsBySession, setEventsBySession] = useState<Record<string, StoredEvent[]>>({});
   const [transport, setTransport] = useState<TransportMode>('connecting');
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [processSettings, setProcessSettings] = useState<ProcessSettings>(DEFAULT_PROCESS_SETTINGS);
   const [initialConversationId, setInitialConversationId] = useState<string | undefined>(undefined);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -191,6 +197,7 @@ export const App: React.FC = () => {
       setWorkspaces(ws);
       setSelectedCwd((prev) => prev || data.defaultCwd || ws[0] || '');
       setUpdateStatus(data.update ?? null);
+      setProcessSettings(data.processSettings ?? DEFAULT_PROCESS_SETTINGS);
       setBootState('ready');
     } catch (err) {
       setBootError(err instanceof Error ? err.message : String(err));
@@ -592,11 +599,65 @@ export const App: React.FC = () => {
     }
   }, [showToast]);
 
+  const handleReleaseSession = useCallback(
+    async (id: string) => {
+      try {
+        const res = await ahaClient.releaseSession(id);
+        if (res.session) setSessions((prev) => upsertSession(prev, res.session));
+        showToast(
+          res.released
+            ? '已释放后台进程进入休眠，下次发送消息将自动唤醒'
+            : '当前无活跃后台进程需要释放',
+        );
+      } catch (err) {
+        showToast(`释放进程失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast],
+  );
+
+  const handleReleaseAllIdle = useCallback(async () => {
+    try {
+      const res = await ahaClient.releaseAllIdleProcesses();
+      if (Array.isArray(res.sessions)) {
+        setSessions([...res.sessions].sort((a, b) => b.updatedAt - a.updatedAt));
+      }
+      showToast(
+        res.releasedCount > 0
+          ? `已释放 ${res.releasedCount} 个空闲 Agent 进程${res.remainingCount > 0 ? `（仍有 ${res.remainingCount} 个活跃）` : ''}`
+          : '暂无可释放的空闲 Agent 进程',
+      );
+    } catch (err) {
+      showToast(`释放空闲进程失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [showToast]);
+
+  const handleUpdateProcessSettings = useCallback(
+    async (patch: Partial<ProcessSettings>) => {
+      const prevSnapshot = processSettings;
+      setProcessSettings((cur) => ({ ...cur, ...patch }));
+      try {
+        const res = await ahaClient.setProcessSettings(patch);
+        setProcessSettings(res.processSettings);
+        showToast('进程释放设置已保存');
+      } catch (err) {
+        setProcessSettings(prevSnapshot);
+        showToast(`保存进程设置失败: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [processSettings, showToast],
+  );
+
   const visibleSessions = useMemo(() => {
     if (pendingDeleteIds.length === 0) return sessions;
     const hidden = new Set(pendingDeleteIds);
     return sessions.filter((s) => !hidden.has(s.id));
   }, [sessions, pendingDeleteIds]);
+
+  const activeRunnerCount = useMemo(
+    () => sessions.filter((s) => s.runnerAlive).length,
+    [sessions],
+  );
 
   if (bootState === 'loading') {
     return (
@@ -705,6 +766,9 @@ export const App: React.FC = () => {
           onProbeAllAgents={handleProbeAllAgents}
           onRefreshNative={handleRefreshNative}
           onSendContextBack={handleSendContextBack}
+          activeRunnerCount={activeRunnerCount}
+          onReleaseSession={handleReleaseSession}
+          onReleaseAllIdle={handleReleaseAllIdle}
           onToast={showToast}
         />
       )}
@@ -723,6 +787,8 @@ export const App: React.FC = () => {
         customAgents={customAgents}
         selectedCwd={selectedCwd}
         updateStatus={updateStatus}
+        processSettings={processSettings}
+        activeRunnerCount={activeRunnerCount}
         onClose={() => setSettingsOpen(false)}
         onProbeAgent={handleProbeAgent}
         onProbeAllAgents={handleProbeAllAgents}
@@ -730,6 +796,8 @@ export const App: React.FC = () => {
         onCheckUpdates={handleCheckUpdates}
         onToggleAutoUpdate={handleToggleAutoUpdate}
         onApplyUpdate={handleApplyUpdate}
+        onUpdateProcessSettings={handleUpdateProcessSettings}
+        onReleaseAllIdle={handleReleaseAllIdle}
         onToast={showToast}
       />
 

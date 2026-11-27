@@ -225,7 +225,7 @@ export class AcpRunner implements Runner {
       {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: 'aha', title: 'Agent Handoff in Antigravity', version: '0.3.2' },
+        clientInfo: { name: 'aha', title: 'Agent Handoff in Antigravity', version: '0.3.3' },
       },
       90_000,
     );
@@ -239,11 +239,17 @@ export class AcpRunner implements Runner {
     }
 
     let res: any;
+    let resumed = false;
     if (opts.resumeId && this.agentCaps.loadSession) {
       this.loading = true;
       try {
         res = await this.request('session/load', { sessionId: opts.resumeId, cwd: opts.cwd, mcpServers: [] }, 180_000);
         this.sessionId = opts.resumeId;
+        resumed = true;
+      } catch {
+        res = await this.request('session/new', { cwd: opts.cwd, mcpServers: [] }, 180_000);
+        this.sessionId = res?.sessionId;
+        resumed = false;
       } finally {
         this.loading = false;
       }
@@ -309,6 +315,7 @@ export class AcpRunner implements Runner {
       currentEffort: this.currentEffort,
       agentInfo: this.agentInfo,
       commands: this.commands,
+      resumed,
     };
   }
 
