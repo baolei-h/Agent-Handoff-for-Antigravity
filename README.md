@@ -39,6 +39,10 @@ Reuse the same `requestId` and arguments for a network retry. Tasks with overlap
 
 Delegation sends the task prompt and optional context. Autonomous MCP delegation uses `ask`. The operator can choose a permission mode in Workbench or via the local command. Workbench and the native task panel show approvals.
 
+The delegation form also supports parallel analysis followed by synthesis and an implement → review → verify pipeline. Run details show dependencies, approvals and results. You can cancel the run or retry an individual failed, timed-out or interrupted node. Analysis can use distinct approved directories or create independent directories from the workspace's tracked Git files. The `.aha-analysis-` directories remain available for inspection. The pipeline stages share one workspace.
+
+Use the task sidebar to switch between current work and session history. Finished sessions can be archived, restored or deleted. Run dependencies and results remain available after session history is deleted.
+
 In PowerShell, add the installed plugin's `dist` directory to your session's `PATH` to run `aha` directly.
 
 ```powershell

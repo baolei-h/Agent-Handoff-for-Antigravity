@@ -14,6 +14,7 @@ import { daemonInfoPath, readJson } from '../daemon/paths.ts';
 import type { DaemonInfo } from '../daemon/server.ts';
 import { APP_VERSION } from '../shared/types.ts';
 import { isTaskTool, taskTools } from '../shared/task-tools.ts';
+import { isRunTool, runTools } from '../shared/run-types.ts';
 import { z } from 'zod';
 
 const VERSION = APP_VERSION;
@@ -265,7 +266,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: 'open_task_panel',
       title: 'AHA 子任务',
       description: 'Primary launcher for /aha. Open the AHA 子任务 side panel in the active Antigravity conversation to dispatch, track and continue tasks.',
-      inputSchema: { type: 'object', properties: { conversationId: { type: 'string' }, cwd: { type: 'string' }, taskId: { type: 'string' } } },
+      inputSchema: { type: 'object', properties: { conversationId: { type: 'string' }, cwd: { type: 'string' }, taskId: { type: 'string' }, runId: { type: 'string' } } },
       _meta: {
         ui: { resourceUri: TASKS_URI },
         'ui/resourceUri': TASKS_URI,
@@ -314,7 +315,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         ui: { visibility: ['app'] },
       },
     },
-    ...Object.entries(taskTools).map(([name, { description, schema }]) => ({
+    ...Object.entries({ ...taskTools, ...runTools }).map(([name, { description, schema }]) => ({
       name,
       description,
       inputSchema: { ...z.toJSONSchema(schema), type: 'object' as const },
@@ -328,7 +329,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
 
   if (appTools.has(name) && !hasUi()) throw new Error('This operation requires an MCP App host');
   if (name === 'open_task_panel') {
-    const hints = Object.fromEntries(['conversationId', 'cwd', 'taskId']
+    const hints = Object.fromEntries(['conversationId', 'cwd', 'taskId', 'runId']
       .filter((key) => typeof args[key] === 'string').map((key) => [key, args[key]]));
     return {
       content: [{ type: 'text', text: hasUi() ? 'AHA task panel opened.' : 'Use aha_list_agents, aha_delegate, aha_task_status and aha_task_result here. In PowerShell use aha --help.' }],
@@ -336,10 +337,10 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
     };
   }
 
-  if (isTaskTool(name)) {
+  if (isTaskTool(name) || isRunTool(name)) {
     // Antigravity sometimes includes its display summary inside lazy tool arguments.
     const { toolSummary: _displaySummary, ...taskArgs } = args;
-    const reply = await daemonFetch('POST', `/api/tasks/${name}`, taskArgs);
+    const reply = await daemonFetch('POST', `/api/${isRunTool(name) ? 'runs' : 'tasks'}/${name}`, taskArgs);
     const needsRestart = reply.status === 404 && reply.daemon.version !== VERSION;
     const data = needsRestart
       ? { error: `AHA daemon v${reply.daemon.version} does not support task scheduling. Restart it with v${VERSION}.` }

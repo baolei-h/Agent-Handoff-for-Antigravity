@@ -111,6 +111,15 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     }
     assert.equal(current?.status, state, JSON.stringify(await result(task)));
   }
+  async function waitRun(run, predicate) {
+    let state;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      state = await call('aha_run_status', { runId: run.runId });
+      if (predicate(state)) return state;
+      await sleep(80);
+    }
+    assert.fail(JSON.stringify(state));
+  }
 
   await start();
   await t.test('eight model-visible tools and dynamic custom agent registration', async () => {
@@ -254,6 +263,48 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     assert.ok((await run(['tasks'])).tasks.some((item) => item.taskId === task.taskId));
   });
 
+  await t.test('collaboration failures block dependants, retry preserves successful nodes and history can be managed', async () => {
+    const spec = {
+      kind: 'pipeline', requestId: 'fixture-run-pipeline', sourceSessionId: 'fixture-run', cwd: workspace,
+      prompt: 'test:review-retry', implement: { agentId: fixture.id }, review: { agentId: fixture.id }, verify: { agentId: fixture.id },
+    };
+    const [run, retry] = await Promise.all([call('aha_run_start', spec), call('aha_run_start', spec)]);
+    assert.equal(run.runId, retry.runId);
+    const failed = await waitRun(run, (item) => item.status === 'failed');
+    assert.deepEqual(failed.nodes.map(({ status }) => status), ['succeeded', 'failed', 'blocked']);
+    await call('aha_run_retry', { runId: run.runId, nodeId: 'review', modelId: 'fixture-model-b' });
+    const done = await waitRun(run, (item) => item.status === 'succeeded');
+    assert.equal(done.nodes[0].taskId, failed.nodes[0].taskId);
+    assert.equal(done.nodes[1].attempt, 2);
+    assert.equal(done.nodes[2].result, 'verified dependencies');
+    const sessionId = done.nodes[0].sessionId;
+    assert.equal((await api('/api/tasks/session', { sessionId, action: 'archive' })).status, 200);
+    assert.equal((await api('/api/tasks')).data.tasks.find((task) => task.sessionId === sessionId).archived, true);
+    assert.equal((await api('/api/tasks/session', { sessionId, action: 'restore' })).status, 200);
+    assert.equal((await api('/api/tasks/session', { sessionId, action: 'delete' })).status, 200);
+    assert.ok(!(await api('/api/tasks')).data.tasks.some((task) => task.sessionId === sessionId));
+    assert.equal((await call('aha_run_status', { runId: run.runId })).nodes[0].status, 'succeeded');
+  });
+
+  await t.test('parallel nodes run together, approvals are surfaced and group cancel suppresses downstream', async () => {
+    const agents = [workspace, otherWorkspace, thirdWorkspace].map((cwd) => ({ agentId: fixture.id, cwd }));
+    const spec = {
+      kind: 'parallel', requestId: 'fixture-run-parallel', sourceSessionId: 'fixture-run', cwd: workspace,
+      prompt: 'test:permission', analysts: agents, summary: { agentId: fixture.id },
+    };
+    const run = await call('aha_run_start', spec);
+    const pending = await waitRun(run, ({ nodes }) => nodes.filter((node) => node.pendingApprovals === 1).length === 3);
+    assert.equal(pending.nodes.at(-1).status, 'pending');
+    await call('aha_run_cancel', { runId: run.runId });
+    const cancelled = await waitRun(run, (item) => item.status === 'cancelled');
+    assert.ok(cancelled.nodes.every((node) => node.status === 'cancelled'));
+    assert.equal(cancelled.nodes.at(-1).taskId, undefined);
+    const finished = await call('aha_run_start', { ...spec, requestId: 'fixture-run-parallel-complete', prompt: 'test:normal' });
+    const complete = await waitRun(finished, (item) => item.status === 'succeeded');
+    assert.equal(complete.nodes.at(-1).dependsOn.length, 3);
+    assert.ok(complete.nodes.every((node) => node.result));
+  });
+
   await t.test('restart preserves queued tasks and never replays in-flight work', async () => {
     const completed = await delegate();
     await waitFor(completed, 'succeeded');
@@ -266,6 +317,7 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     await stop();
     await fs.writeFile(path.join(data, 'task-settings.json'), JSON.stringify({ workspaceRoots: [workspace], maxConcurrent: 1 }));
     await start();
+    assert.ok((await api('/api/runs')).data.runs.some((run) => run.status === 'succeeded'));
     assert.equal((await call('aha_list_agents')).maxConcurrent, 1);
     assert.equal((await status(active)).status, 'interrupted');
     assert.equal((await call('aha_delegate', request)).taskId, active.taskId);

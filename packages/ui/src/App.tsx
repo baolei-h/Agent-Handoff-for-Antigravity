@@ -126,6 +126,7 @@ const DEFAULT_PROCESS_SETTINGS: ProcessSettings = {
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState(detectInitialView);
   const [taskHint, setTaskHint] = useState<string>();
+  const [runHint, setRunHint] = useState<string>();
   const [bootState, setBootState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [bootError, setBootError] = useState<string>('');
 
@@ -239,6 +240,7 @@ export const App: React.FC = () => {
         setViewMode(hint.view);
       }
       if (hint.view === 'tasks') setTaskHint(typeof hint.taskId === 'string' ? hint.taskId : undefined);
+      if (hint.view === 'tasks') setRunHint(typeof hint.runId === 'string' ? hint.runId : undefined);
       if (typeof hint.conversationId === 'string' && hint.conversationId) {
         setInitialConversationId(hint.conversationId);
       }
@@ -717,7 +719,7 @@ export const App: React.FC = () => {
     <>
       {viewMode === 'tasks' ? (
         <TaskPanel agents={agents} sessions={visibleSessions} modelPrefs={modelPrefs} nativeSessions={nativeSessions}
-          cwd={selectedCwd} native source={initialConversationId} taskHint={taskHint}
+          cwd={selectedCwd} native source={initialConversationId} taskHint={taskHint} runHint={runHint}
           onFavorite={handleToggleFavoriteModel} onProbe={handleProbeAgent} onToast={showToast} />
       ) : viewMode === 'aux' ? (
         <AuxHandoff

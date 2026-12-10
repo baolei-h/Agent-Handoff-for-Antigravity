@@ -40,6 +40,12 @@ input.on('line', (line) => {
     case 'session/prompt': {
       prompts += 1;
       const text = params.prompt[0].text;
+      if (text.includes('test:review-retry') && text.includes('Review the implementation') && currentModel !== 'fixture-model-b') {
+        return send({ id, error: { code: -32000, message: 'fixture review failure' } });
+      }
+      if (text.includes('test:review-retry') && text.includes('Verify the implementation')) {
+        return answer(id, /implement: fixture answer/.test(text) && /review: fixture answer/.test(text) ? 'verified dependencies' : 'missing reports');
+      }
       if (text.includes('test:fail')) return send({ id, error: { code: -32000, message: 'fixture prompt failure' } });
       if (text.includes('test:limit')) return answer(id, 'partial output', 'max_tokens');
       if (text.includes('test:large')) return answer(id, 'Z'.repeat(70_000));

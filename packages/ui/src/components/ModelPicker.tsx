@@ -6,6 +6,7 @@ import type {
   ModelPrefs,
 } from '../../../shared/types.ts';
 import { formatEffortLabel } from '../lib/agents.ts';
+import { canonicalModel, modelMatches } from '../../../shared/model-search.ts';
 
 interface ModelPickerProps {
   agent?: AgentDescriptor;
@@ -145,8 +146,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   const matchesSearch = (m: ModelOption): boolean => {
     if (!q) return true;
     return (
-      m.name.toLowerCase().includes(q) ||
-      m.id.toLowerCase().includes(q) ||
+      modelMatches(m, q) ||
       (m.description ? m.description.toLowerCase().includes(q) : false)
     );
   };
@@ -346,6 +346,16 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
               className="aha-input aha-mp-search-input"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || !search.trim() || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                const match = canonicalModel(allModels, search.trim());
+                if (!modelById.has(match.modelId)) return;
+                if (match.effort && modelById.get(match.modelId)?.efforts?.some((level) => level.value === match.effort)) {
+                  setOpen(false);
+                  void onChange(match.modelId, match.effort);
+                } else handleSelectModel(match.modelId);
+              }}
               placeholder="搜索模型名称、ID 或描述…"
             />
             {agent?.installed && onProbeAgent && (

@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { dbPath } from './paths.ts';
 import type { SessionRecord, StoredEvent, StreamEvent } from '../shared/types.ts';
 import type { TaskRecord } from './task-types.ts';
+import type { RunRecord } from '../shared/run-types.ts';
 
 export class Store {
   private db: DatabaseSync;
@@ -37,6 +38,12 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS scheduled_tasks_status ON scheduled_tasks(status);
       CREATE INDEX IF NOT EXISTS scheduled_tasks_session ON scheduled_tasks(session_id, status);
+      CREATE TABLE IF NOT EXISTS collaboration_runs (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL,
+        json TEXT NOT NULL
+      );
     `);
   }
 
@@ -144,10 +151,33 @@ export class Store {
     return rows.map(({ position, json, latest }) => ({ position, task: JSON.parse(json), latestForSession: Boolean(latest) }));
   }
 
+  saveRun(run: RunRecord): void {
+    this.db.prepare(`INSERT INTO collaboration_runs (id,request_id,status,json) VALUES (?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET status=excluded.status,json=excluded.json`)
+      .run(run.runId, run.requestId, run.status, JSON.stringify(run));
+  }
+
+  findRun(key: string, byRequest = false): RunRecord | undefined {
+    const row = this.db.prepare(byRequest ? 'SELECT json FROM collaboration_runs WHERE request_id=?' :
+      'SELECT json FROM collaboration_runs WHERE id=?').get(key) as { json: string } | undefined;
+    return row && JSON.parse(row.json);
+  }
+
+  listRuns(active = false): RunRecord[] {
+    const rows = this.db.prepare(active
+      ? "SELECT json FROM collaboration_runs WHERE status IN ('running','cancelling') ORDER BY rowid"
+      : 'SELECT json FROM collaboration_runs ORDER BY rowid DESC LIMIT 80').all() as { json: string }[];
+    return rows.map(({ json }) => JSON.parse(json));
+  }
+
   isLatestTask(task: TaskRecord): boolean {
     const row = this.db.prepare('SELECT id FROM scheduled_tasks WHERE session_id = ? ORDER BY rowid DESC LIMIT 1')
       .get(task.sessionId) as { id: string } | undefined;
     return row?.id === task.taskId;
+  }
+
+  hasTaskSession(sessionId: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM scheduled_tasks WHERE session_id=? LIMIT 1').get(sessionId));
   }
 
   claimScheduler(): void {

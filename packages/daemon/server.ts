@@ -13,6 +13,8 @@ import { browseDir, gitDiff, gitStatus, listDir, makeDir, readFileContent } from
 import { APP_VERSION } from '../shared/types.ts';
 import { isTaskTool } from '../shared/task-tools.ts';
 import type { TaskScheduler } from './task-scheduler.ts';
+import { Collaboration } from './collaboration.ts';
+import { isRunTool } from '../shared/run-types.ts';
 
 export const DAEMON_VERSION = APP_VERSION;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -89,6 +91,7 @@ export async function startDaemonServer(deps: {
   port?: number;
 }): Promise<DaemonServerHandle> {
   const { store, discovery, sessions, updater, tasks } = deps;
+  const collaboration = new Collaboration(store, tasks);
   const token = crypto.randomBytes(32).toString('hex');
   const wsToken = crypto.randomBytes(32).toString('hex');
   const desiredPort = deps.port ?? (process.env.AHA_PORT ? Number(process.env.AHA_PORT) : 0);
@@ -120,6 +123,21 @@ export async function startDaemonServer(deps: {
         const before = Number(url.searchParams.get('before') ?? 0);
         if (!Number.isSafeInteger(before) || before < 0) throw new HttpError(400, 'Invalid task cursor');
         sendJson(res, 200, tasks.list(before));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/runs') {
+        sendJson(res, 200, { runs: collaboration.list() });
+        return;
+      }
+      const runTool = pathname.match(/^\/api\/runs\/([a-z_]+)$/)?.[1];
+      if (method === 'POST' && runTool && isRunTool(runTool)) {
+        sendJson(res, 200, await collaboration.call(runTool, await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/tasks/session') {
+        const payload = await readJsonBody(req);
+        tasks.manageSession(payload?.sessionId, payload?.action);
+        sendJson(res, 200, { ok: true });
         return;
       }
       if (method === 'POST' && pathname === '/api/tasks/delegate') {
@@ -635,6 +653,7 @@ export async function startDaemonServer(deps: {
     version: DAEMON_VERSION,
   };
   atomicWriteJson(daemonInfoPath(), info);
+  collaboration.schedule();
 
   let closed = false;
   const close = async (): Promise<void> => {
@@ -651,6 +670,7 @@ export async function startDaemonServer(deps: {
       }
     }
     unsubscribers.clear();
+    collaboration.close();
     await tasks.close();
     await sessions.disposeAll();
     await new Promise<void>((resolve) => {

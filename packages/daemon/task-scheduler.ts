@@ -9,6 +9,7 @@ import type { Discovery } from './discovery.ts';
 import { atomicWriteJson, dataDir } from './paths.ts';
 import { HttpError, type SessionManager } from './sessions.ts';
 import type { ManagedTask, TaskModel, TaskRecord, TaskResult, TaskStatus, TaskSummary } from './task-types.ts';
+import { canonicalModel, modelMatches } from '../shared/model-search.ts';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
 const RESULT_LIMIT = 65_536;
@@ -81,6 +82,7 @@ export class TaskScheduler {
   private readonly active = new Map<string, ActiveTask>();
   private readonly waiters = new Map<string, Set<() => void>>();
   private readonly unsubscribe: () => void;
+  private onChange?: () => void;
   private closed = false;
 
   constructor(private readonly store: Store, private readonly sessions: SessionManager, private readonly discovery: Discovery) {
@@ -104,10 +106,31 @@ export class TaskScheduler {
     this.drain();
   }
 
+  watchChanges(callback: () => void): void { this.onChange = callback; }
+
+  checkWorkspace(cwd: string): string { return this.authorizeWorkspace(cwd); }
+
+  cancelTask(taskId: string): TaskSummary { return this.cancel(this.get(taskId)); }
+
+  manageSession(sessionId: string, action: string): void {
+    if (typeof sessionId !== 'string' || !this.store.hasTaskSession(sessionId)) throw new HttpError(404, 'Task session not found');
+    const session = this.sessions.getSession(sessionId);
+    if (this.store.pendingTasks(sessionId).length) throw new HttpError(409, 'Cancel the active task before managing this session');
+    if (action === 'delete') {
+      if (session?.scheduled) this.sessions.deleteSession(sessionId);
+      this.store.setKv(`task-session-deleted:${sessionId}`, true);
+    } else if (action === 'archive' || action === 'restore') {
+      if (session?.scheduled) this.sessions.updateSessionMeta(sessionId, { archived: action === 'archive' });
+      else this.store.setKv(`task-session-archived:${sessionId}`, action === 'archive');
+    } else throw new HttpError(400, 'Unknown session action');
+  }
+
   list(before = 0): { tasks: ManagedTask[]; nextCursor: number | null; settings: ReturnType<typeof readSettings> } {
     const page = this.store.recentTasks(before);
-    const tasks = page.map(({ task, latestForSession }) => ({
+    const tasks = page.filter(({ task }) => !this.store.getKv(`task-session-deleted:${task.sessionId}`, false))
+      .map(({ task, latestForSession }) => ({
       ...task.summary,
+      archived: this.sessions.getSession(task.sessionId)?.archived ?? this.store.getKv(`task-session-archived:${task.sessionId}`, false),
       nextModel: latestForSession ? this.getNextModel(task.sessionId) : undefined,
       latestForSession,
     }));
@@ -136,8 +159,9 @@ export class TaskScheduler {
   changeModel(input: unknown): ManagedTask {
     const parsed = taskModelSchema.safeParse(input);
     if (!parsed.success) throw new HttpError(400, 'taskId and modelId are required');
-    const { taskId, ...model } = parsed.data;
+    const { taskId, modelId, effort } = parsed.data;
     const task = this.get(taskId);
+    const model = this.selectModel(task.summary.agentId, modelId, effort);
     if (!this.store.isLatestTask(task)) throw new HttpError(409, 'Select the latest task in this session to change the model');
     if (task.status === 'queued') {
       Object.assign(task.summary, { ...model, effort: model.effort });
@@ -159,10 +183,12 @@ export class TaskScheduler {
       case 'aha_list_agents': {
         this.parse(name, input);
         const agents = (await this.discovery.list()).filter((agent) => agent.installed)
-          .map(({ id, name: title, protocol, defaultModelId, isCustom }) => ({
+          .map(({ id, name: title, protocol, defaultModelId, isCustom, models }) => ({
             id, name: title, protocol, defaultModelId, isCustom: Boolean(isCustom),
+            models: models.map(({ id, name, efforts }) => ({ id, name, efforts: efforts?.map((item) => item.value) })),
           }));
-        return { agents, ...this.settings };
+        return { agents, ...this.settings, maxDistinctAgentTypes: this.settings.maxConcurrent,
+          maxTasksPerAgent: null, overlappingDirectories: 'serialized' };
       }
       case 'aha_delegate':
         return this.delegate(this.parse(name, input));
@@ -215,6 +241,17 @@ export class TaskScheduler {
     return previous?.summary;
   }
 
+  private selectModel(agentId: string, modelId = 'default', effort?: string): TaskModel {
+    const models = this.discovery.modelsFor(agentId);
+    const chosen = canonicalModel(models, modelId, effort);
+    if (agentId === 'codebuddy' && chosen.modelId !== 'default' && !models.some((model) => model.id === chosen.modelId)) {
+      const matches = models.filter((model) => modelMatches(model, modelId)).map((model) => model.id).slice(0, 6);
+      throw new HttpError(400, matches.length ? `Ambiguous model. Choose one: ${matches.join(', ')}` :
+        `Unknown CodeBuddy model "${modelId}". Select a model from aha_list_agents.`);
+    }
+    return chosen;
+  }
+
   private delegate(input: DelegateInput): TaskSummary {
     const hash = fingerprint('delegate', input);
     const previous = this.retry(input.requestId, hash);
@@ -230,7 +267,7 @@ export class TaskScheduler {
     if (!this.discovery.spec(input.agentId)) throw new HttpError(400, 'Agent is disabled, unknown or unavailable');
     return this.enqueue(input, hash, {
       sessionId: randomUUID(), sourceSessionId, cwd, agentId: input.agentId,
-      parentTaskId: parent?.taskId, modelId: input.modelId ?? 'default', effort: input.effort, permissionMode: input.permissionMode ?? 'ask',
+      parentTaskId: parent?.taskId, ...this.selectModel(input.agentId, input.modelId, input.effort), permissionMode: input.permissionMode ?? 'ask',
     });
   }
 
@@ -361,6 +398,7 @@ export class TaskScheduler {
     task.summary.status = status;
     this.store.saveTask(task);
     for (const done of this.waiters.get(task.taskId) ?? []) done();
+    this.onChange?.();
   }
 
   private finish(task: TaskRecord, status: TaskStatus, result: TaskResult): void {
@@ -388,7 +426,7 @@ export class TaskScheduler {
     const active = this.active.get(task.sessionId);
     if (task.status === 'queued') {
       this.finish(task, 'cancelled', { text: '', truncated: false, error: 'Cancelled before starting' });
-      this.drain();
+      queueMicrotask(() => this.drain());
     } else if (active?.task.taskId === task.taskId && !task.result) {
       this.stop(active, 'cancelled', 'Cancelled by the caller');
       return active.task.summary;

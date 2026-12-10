@@ -33,6 +33,7 @@ export interface TaskModel {
 export interface ManagedTask extends TaskSummary {
   nextModel?: TaskModel;
   latestForSession: boolean;
+  archived?: boolean;
 }
 
 export interface TaskResult {

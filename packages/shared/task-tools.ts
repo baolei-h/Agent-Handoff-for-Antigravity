@@ -12,7 +12,7 @@ const stop = 'Terminal states are succeeded, failed, cancelled, timed_out and in
 
 export const taskTools = {
   aha_list_agents: {
-    description: 'List registered AHA agents available for delegation, allowed workspace roots and the concurrency limit.',
+    description: 'List installed agents, supported model IDs, and allowed roots. The cap concerns distinct Agent IDs. Any number of CodeBuddy jobs may run on independent directories. Overlapping directories serialize. Use aha_run_start for one coordinated run.',
     schema: z.object({}).strict(),
   },
   aha_delegate: {

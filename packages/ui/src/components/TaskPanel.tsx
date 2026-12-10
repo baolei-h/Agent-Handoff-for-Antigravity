@@ -4,6 +4,7 @@ import type { AgentDescriptor, ModelPrefs, NativeSessionInfo, PermissionMode, Se
 import type { ManagedTask, TaskResult, TaskStatus, TaskSummary } from '../../../daemon/task-types.ts';
 import { ahaClient } from '../lib/client.ts';
 import { ModelPicker } from './ModelPicker.tsx';
+import type { RunInput, RunRole, RunView } from '../../../shared/run-types.ts';
 
 interface Props {
   agents: AgentDescriptor[];
@@ -15,6 +16,7 @@ interface Props {
   native?: boolean;
   compose?: boolean;
   taskHint?: string;
+  runHint?: string;
   listHost?: HTMLElement | null;
   onFavorite: (agentId: string, modelId: string, favorite: boolean) => Promise<void>;
   onProbe: (agentId: string) => Promise<void>;
@@ -31,6 +33,8 @@ const labels: Record<TaskStatus, string> = {
   queued: '排队', running: '运行中', waiting_approval: '待审批', cancelling: '正在取消',
   succeeded: '成功', failed: '失败', cancelled: '已取消', timed_out: '超时', interrupted: '已中断',
 };
+const roles: Record<RunRole, string> = { analysis: '分析', summary: '汇总', implement: '实现', review: '审查', verify: '验证' };
+const stateLabel = (value: string) => labels[value as TaskStatus] ?? ({ pending: '等待依赖', blocked: '依赖失败' }[value] || value);
 
 function inWorkspace(root: string, cwd: string): boolean {
   const normalize = (value: string) => {
@@ -47,13 +51,21 @@ async function taskCall<T>(name: string, body: unknown): Promise<T> {
 }
 
 export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, source, native, compose,
-  taskHint, listHost, onFavorite, onProbe, onToast }: Props) {
+  taskHint, runHint, listHost, onFavorite, onProbe, onToast }: Props) {
   const [page, setPage] = useState<TaskPage>();
   const [history, setHistory] = useState<ManagedTask[]>([]);
   const [cursor, setCursor] = useState<number | null>();
   const [selected, setSelected] = useState(taskHint ?? '');
-  const [creating, setCreating] = useState(compose ?? !taskHint);
-  const [all, setAll] = useState(false);
+  const [creating, setCreating] = useState(compose ?? (!taskHint && !runHint));
+  const [tab, setTab] = useState<'current' | 'history'>('current');
+  const [runs, setRuns] = useState<RunView[]>([]);
+  const [runId, setRunId] = useState(runHint ?? '');
+  const [mode, setMode] = useState<'single' | RunInput['kind']>('single');
+  const [workers, setWorkers] = useState(3);
+  const [reviewer, setReviewer] = useState('');
+  const [verifier, setVerifier] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [focusedTask, setFocusedTask] = useState<ManagedTask>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [workspace, setWorkspace] = useState(cwd);
@@ -70,7 +82,18 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   const catalog = agents.filter((agent) => agent.installed);
   const agent = catalog.find((item) => item.id === agentId) ?? catalog[0];
   const rows = [...page?.tasks ?? [], ...history.filter((item) => !page?.tasks.some((task) => task.taskId === item.taskId))];
-  const task = rows.find((item) => item.taskId === selected);
+  const task = rows.find((item) => item.taskId === selected) ?? (focusedTask?.taskId === selected ? focusedTask : undefined);
+  const run = runs.find((item) => item.runId === runId);
+  const inRun = new Set(runs.flatMap((item) => item.nodes.map((node) => node.taskId)));
+  const scope = native ? nativeId : source;
+  const scoped = (item: { cwd: string; sourceSessionId: string }) =>
+    (!cwd || native || inWorkspace(cwd, item.cwd)) && (!scope || item.sourceSessionId === scope);
+  const groupRows = runs.filter((item) => scoped(item) &&
+    (tab === 'history' ? ['succeeded', 'failed', 'cancelled'].includes(item.status)
+      : ['running', 'cancelling'].includes(item.status) || item.runId === runId));
+  const taskRows = rows.filter((item) => !inRun.has(item.taskId) &&
+    (tab === 'history' ? item.latestForSession && Boolean(item.finishedAt)
+      : scoped(item) && !item.archived && (!item.finishedAt || item.taskId === selected)));
   const session = sessions.find((item) => item.id === task?.sessionId);
   const done = Boolean(task?.finishedAt);
   const allowed = page?.settings.workspaceRoots.some((root) => inWorkspace(root, workspace));
@@ -78,7 +101,12 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   const [result, setResult] = useState<TaskResult | null>(null);
 
   const refresh = async () => {
-    setPage(await ahaClient.api<TaskPage>('GET', '/api/tasks'));
+    const [tasks, groups] = await Promise.all([
+      ahaClient.api<TaskPage>('GET', '/api/tasks'),
+      ahaClient.api<{ runs: RunView[] }>('GET', '/api/runs'),
+    ]);
+    setPage(tasks);
+    setRuns(groups.runs);
     setError('');
   };
   useEffect(() => {
@@ -86,8 +114,11 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
     let timer: number;
     const poll = async () => {
       try {
-        const data = await ahaClient.api<TaskPage>('GET', '/api/tasks');
-        if (live) { setPage(data); setError(''); }
+        const [data, groups] = await Promise.all([
+          ahaClient.api<TaskPage>('GET', '/api/tasks'),
+          ahaClient.api<{ runs: RunView[] }>('GET', '/api/runs'),
+        ]);
+        if (live) { setPage(data); setRuns(groups.runs); setError(''); }
       } catch (e) { if (live) setError((e as Error).message); }
       if (live) timer = window.setTimeout(poll, 1500);
     };
@@ -96,11 +127,20 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   }, []);
 
   useEffect(() => { if (taskHint) { setSelected(taskHint); setCreating(false); } }, [taskHint]);
+  useEffect(() => { if (runHint) { setRunId(runHint); setSelected(''); setCreating(false); } }, [runHint]);
+  useEffect(() => {
+    if (!selected || rows.some((item) => item.taskId === selected)) return;
+    let live = true;
+    void taskCall<TaskSummary>('aha_task_status', { taskId: selected })
+      .then((item) => { if (live) setFocusedTask({ ...item, latestForSession: false }); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [selected, page]);
   useEffect(() => { if (compose) setCreating(true); }, [compose, source]);
   useEffect(() => { setWorkspace(cwd); }, [cwd]);
   useEffect(() => { if (source) setNativeId(source); }, [source]);
   useEffect(() => {
     setEvents([]);
+    setConfirmDelete(false);
     setResult(null);
     setFollow('');
     setFollowId(crypto.randomUUID());
@@ -142,27 +182,34 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   const currentEvents = events.slice(Math.max(turnStart, 0));
   const approvals = currentEvents.flatMap(({ event }) => event.type === 'approval_request' &&
     !currentEvents.some(({ event: later }) => later.type === 'approval_resolved' && later.id === event.id) ? [event] : []);
+  const selectRun = (id: string) => { setRunId(id); setSelected(''); setCreating(false); };
+  const selectTask = (id: string) => { setSelected(id); setCreating(false); };
   const list = (
     <div className="aha-task-list">
       <div className="aha-sidebar-actions">
         {!listHost && <button className="aha-btn aha-btn-primary aha-btn-sm" onClick={() => { setParent(undefined); setCreating(true); }}>+ 委派任务</button>}
-        <button className="aha-btn aha-btn-sm" onClick={() => setAll(!all)}>{all ? '全部任务' : '当前范围'}</button>
+        <button className="aha-btn aha-btn-sm" aria-pressed={tab === 'current'} onClick={() => setTab('current')}>当前运行</button>
+        <button className="aha-btn aha-btn-sm" aria-pressed={tab === 'history'} onClick={() => setTab('history')}>历史会话</button>
       </div>
-      {rows.filter((item) => all || ((!cwd || inWorkspace(cwd, item.cwd)) &&
-        (!native || !nativeId || item.sourceSessionId === nativeId))).map((item) => (
+      {groupRows.map((item) => <button className={`aha-task-row ${runId === item.runId ? 'active' : ''}`} type="button"
+        key={item.runId} title={item.title} onClick={() => selectRun(item.runId)}>
+        <span>{item.kind === 'parallel' ? '分析与汇总' : '实现 → 审查 → 验证'} · {stateLabel(item.status)}</span>
+        <small>{item.nodes.filter((step) => step.status === 'succeeded').length}/{item.nodes.length} · {item.title}</small>
+      </button>)}
+      {taskRows.map((item) => (
         <button key={item.taskId} title={`${item.cwd}\n来源 ${item.sourceSessionId}`} type="button"
           className={`aha-task-row ${selected === item.taskId && !creating ? 'active' : ''}`}
-          onClick={() => { setSelected(item.taskId); setCreating(false); }}>
-          <span>{labels[item.status]} · {agents.find((a) => a.id === item.agentId)?.name ?? item.agentId}</span>
+          onClick={() => { setRunId(''); selectTask(item.taskId); }}>
+          <span>{item.archived ? '已归档 · ' : ''}{labels[item.status]} · {agents.find((a) => a.id === item.agentId)?.name ?? item.agentId}</span>
           <small>{item.effectiveModel ?? item.modelId} · {item.taskId.slice(0, 8)}{item.pendingApprovals ? ` · ${item.pendingApprovals} 项待审` : ''}</small>
         </button>
       ))}
-      {(cursor ?? (cursor === undefined ? page?.nextCursor : null)) && <button className="aha-btn aha-btn-sm" onClick={() => void action(async () => {
+      {tab === 'history' && (cursor ?? (cursor === undefined ? page?.nextCursor : null)) && <button className="aha-btn aha-btn-sm" onClick={() => void action(async () => {
         const data = await ahaClient.api<TaskPage>('GET', `/api/tasks?before=${cursor ?? page?.nextCursor}`);
         setHistory((old) => [...old, ...data.tasks]);
         setCursor(data.nextCursor);
       })}>更多任务</button>}
-      {page && !rows.length && <small>暂无任务</small>}
+      {page && !taskRows.length && !groupRows.length && <small>{tab === 'current' ? '当前没有子任务运行' : '暂无历史会话'}</small>}
     </div>
   );
 
@@ -175,15 +222,28 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           e.preventDefault();
           if (!agent || !allowed) return;
           void action(async () => {
+            if (mode !== 'single' && !parent) {
+              const item = { agentId: agent.id, modelId, effort };
+              const common = { requestId, cwd: workspace, sourceSessionId: (native ? nativeId : source) || (native ? 'native:unlinked' : 'workbench'), prompt };
+              const spec: RunInput = mode === 'parallel'
+                ? { ...common, kind: 'parallel', analysts: Array.from({ length: workers }, () => item), summary: { agentId: reviewer || agent.id } }
+                : { ...common, kind: 'pipeline', implement: item, review: { agentId: reviewer || agent.id }, verify: { agentId: verifier || agent.id } };
+              const created = await ahaClient.api<RunView>('POST', '/api/runs/aha_run_start', spec);
+              setRequestId(crypto.randomUUID()); setPrompt(''); setTab('current'); selectRun(created.runId);
+              return;
+            }
             const next = await taskCall<TaskSummary>('delegate', {
               requestId, agentId: agent.id, cwd: workspace, modelId, effort, permissionMode: permission,
               parentTaskId: parent,
               sourceSessionId: parent ? undefined : native ? nativeId || 'native:unlinked' : source || 'workbench', prompt,
             });
-            setPrompt(''); setRequestId(crypto.randomUUID()); setSelected(next.taskId); setCreating(false);
+            setPrompt(''); setRequestId(crypto.randomUUID()); setRunId(''); setTab('current'); selectTask(next.taskId);
           });
         }}>
           <h2>委派任务</h2>
+          {!parent && <label>流程<select className="aha-input" value={mode} onChange={(e) => {
+            setMode(e.target.value as typeof mode); setRequestId(crypto.randomUUID());
+          }}><option value="single">单个任务</option><option value="parallel">并行分析后汇总</option><option value="pipeline">实现 → 审查 → 验证</option></select></label>}
           {parent && <small>从任务 {parent.slice(0, 8)} 在新会话续跑</small>}
           {native && <label>来源会话<select className="aha-input" value={nativeId}
             onChange={(e) => setNativeId(e.target.value)}>
@@ -204,17 +264,27 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           }}>{catalog.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <ModelPicker agent={agent} modelId={modelId} effort={effort} modelPrefs={modelPrefs} onToggleFavorite={onFavorite}
             onProbeAgent={onProbe} onChange={(model, level) => { setModelId(model); setEffort(level); }} />
-          <label>权限模式<select className="aha-input" value={permission} onChange={(e) => setPermission(e.target.value as PermissionMode)}>
+          {mode === 'parallel' && !parent && <label>分析任务数<input className="aha-input" type="number" min={2}
+            value={workers} onChange={(e) => setWorkers(Number(e.target.value))} /></label>}
+          {mode !== 'single' && !parent && <label>{mode === 'parallel' ? '汇总 Agent' : '审查 Agent'}<select className="aha-input" value={reviewer} onChange={(e) => setReviewer(e.target.value)}>
+            <option value="">跟随首个 Agent</option>{catalog.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select></label>}
+          {mode === 'pipeline' && !parent && <label>验证 Agent<select className="aha-input" value={verifier} onChange={(e) => setVerifier(e.target.value)}>
+            <option value="">跟随实现 Agent</option>{catalog.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select></label>}
+          {mode !== 'single' && !parent && <small>协作任务使用 Ask 审批。并行分析从工作区的 Git 跟踪文件创建独立副本。</small>}
+          {(mode === 'single' || parent) && <label>权限模式<select className="aha-input" value={permission} onChange={(e) => setPermission(e.target.value as PermissionMode)}>
             <option value="ask">Ask · 需要审批时询问</option>
             <option value="auto-edit">Auto Edit · 自动批准编辑</option>
             <option value="yolo">YOLO · 自动批准子 Agent 工具请求</option>
-          </select></label>
+          </select></label>}
           <label>任务与必要上下文<textarea className="aha-input" rows={6} required value={prompt}
             onChange={(e) => { setPrompt(e.target.value); setRequestId(crypto.randomUUID()); }} /></label>
           <button className="aha-btn aha-btn-primary" disabled={busy || !agent || !allowed || !prompt.trim()}>派发任务</button>
         </form>
       ) : task ? (
         <div className="aha-task-form">
+          {run && <button className="aha-btn aha-btn-sm" onClick={() => selectRun(run.runId)}>返回协作运行</button>}
           <h2>{agents.find((a) => a.id === task.agentId)?.name ?? task.agentId} · {labels[task.status]}</h2>
           <small>{task.taskId} · {task.permissionMode}</small>
           <small>{task.cwd} · 来源 {task.sourceSessionId}</small>
@@ -238,6 +308,19 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           ))}
           {!done && <button className="aha-btn" disabled={busy || task.status === 'cancelling'}
             onClick={() => void action(async () => { await taskCall('aha_task_cancel', { taskId: task.taskId }); })}>取消任务</button>}
+          {done && task.latestForSession && <div className="aha-sidebar-actions">
+            <button className="aha-btn aha-btn-sm" disabled={busy} onClick={() => void action(async () => {
+              await taskCall('session', { sessionId: task.sessionId, action: task.archived ? 'restore' : 'archive' });
+              setHistory([]); setCursor(undefined); setTab(task.archived ? 'current' : 'history');
+            })}>{task.archived ? '取消归档' : '归档会话'}</button>
+            <button className="aha-btn aha-btn-sm" disabled={busy} onClick={() => {
+              if (!confirmDelete) { setConfirmDelete(true); return; }
+              void action(async () => {
+                await taskCall('session', { sessionId: task.sessionId, action: 'delete' });
+                setHistory([]); setCursor(undefined); setSelected('');
+              });
+            }}>{confirmDelete ? '确认删除会话' : '删除会话'}</button>
+          </div>}
           {result?.error && <div className="aha-notice error">{result.error}</div>}
           {done && result?.error && <button className="aha-btn aha-btn-sm" onClick={() => {
             setParent(task.taskId);
@@ -272,7 +355,28 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
             <button className="aha-btn aha-btn-primary" disabled={busy || !follow.trim()}>继续会话</button>
           </form>}
         </div>
-      ) : <p>选择一个子任务，或委派新任务。</p>}
+      ) : run ? (
+        <div className="aha-task-form">
+          <h2>{run.kind === 'parallel' ? '并行分析后汇总' : '实现 → 审查 → 验证'} · {stateLabel(run.status)}</h2>
+          <p>{run.title}</p>
+          {run.status === 'running' && <button className="aha-btn aha-btn-sm" disabled={busy}
+            onClick={() => void action(() => ahaClient.api('POST', '/api/runs/aha_run_cancel', { runId: run.runId }))}>取消整组</button>}
+          {run.nodes.map((node) => (
+            <div className="aha-run-node" key={node.id}>
+              <strong>{roles[node.role]}{node.role === 'analysis' ? ` ${node.id.split('-').at(-1)}` : ''} · {node.agentId} · {stateLabel(node.status)}</strong>
+              <small>{node.dependsOn.length ? `依赖 ${node.dependsOn.map((id) => id.startsWith('analyst-') ? id.replace('analyst-', '分析 ') : roles[id as RunRole]).join('、')}` : '无依赖'} · 第 {node.attempt} 次{node.pendingApprovals > 0 ? ` · ${node.pendingApprovals} 项待审批` : ''}</small>
+              {node.error && <span className="aha-notice error">{node.error}</span>}
+              {node.result && <pre>{node.result}</pre>}
+              <div className="aha-sidebar-actions">
+                {node.taskId && <button className="aha-btn aha-btn-sm" onClick={() => selectTask(node.taskId!)}>{node.pendingApprovals ? '处理审批' : '查看任务'}</button>}
+                {['failed', 'timed_out', 'interrupted'].includes(node.status) && !['cancelled', 'cancelling'].includes(run.status) &&
+                  <button className="aha-btn aha-btn-sm" disabled={busy} onClick={() => void action(() =>
+                    ahaClient.api('POST', '/api/runs/aha_run_retry', { runId: run.runId, nodeId: node.id }))}>单独重试</button>}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : <p>选择当前协作运行、历史会话，或委派新任务。</p>}
     </section>
   );
 }
