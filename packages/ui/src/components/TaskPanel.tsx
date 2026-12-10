@@ -62,6 +62,7 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   const [modelId, setModelId] = useState('default');
   const [effort, setEffort] = useState<string>();
   const [permission, setPermission] = useState<PermissionMode>('ask');
+  const [parent, setParent] = useState<string>();
   const [prompt, setPrompt] = useState('');
   const [follow, setFollow] = useState('');
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
@@ -144,7 +145,7 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   const list = (
     <div className="aha-task-list">
       <div className="aha-sidebar-actions">
-        <button className="aha-btn aha-btn-primary aha-btn-sm" onClick={() => setCreating(true)}>+ 委派任务</button>
+        {!listHost && <button className="aha-btn aha-btn-primary aha-btn-sm" onClick={() => { setParent(undefined); setCreating(true); }}>+ 委派任务</button>}
         <button className="aha-btn aha-btn-sm" onClick={() => setAll(!all)}>{all ? '全部任务' : '当前范围'}</button>
       </div>
       {rows.filter((item) => all || ((!cwd || inWorkspace(cwd, item.cwd)) &&
@@ -176,12 +177,14 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           void action(async () => {
             const next = await taskCall<TaskSummary>('delegate', {
               requestId, agentId: agent.id, cwd: workspace, modelId, effort, permissionMode: permission,
-              sourceSessionId: native ? nativeId || 'native:unlinked' : source || 'workbench', prompt,
+              parentTaskId: parent,
+              sourceSessionId: parent ? undefined : native ? nativeId || 'native:unlinked' : source || 'workbench', prompt,
             });
             setPrompt(''); setRequestId(crypto.randomUUID()); setSelected(next.taskId); setCreating(false);
           });
         }}>
           <h2>委派任务</h2>
+          {parent && <small>从任务 {parent.slice(0, 8)} 在新会话续跑</small>}
           {native && <label>来源会话<select className="aha-input" value={nativeId}
             onChange={(e) => setNativeId(e.target.value)}>
             <option value="">未指定</option>
@@ -220,7 +223,7 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           }{task.effectiveEffort ? ` · ${task.effectiveEffort}` : ''}{task.startedAt ? ` · ${Math.round(((task.finishedAt ?? Date.now()) - task.startedAt) / 1000)} 秒` : ''}</small>
           {task.latestForSession && <label>{task.status === 'queued' ? '本轮模型' : '下一轮模型'}
             <ModelPicker agent={agents.find((a) => a.id === task.agentId)} modelPrefs={modelPrefs}
-              modelId={task.nextModel?.modelId ?? task.modelId} effort={task.nextModel?.effort ?? task.effort}
+              modelId={task.nextModel?.modelId ?? task.modelId} effort={task.nextModel ? task.nextModel.effort : task.effort}
               onToggleFavorite={onFavorite} onProbeAgent={onProbe} disabled={busy}
               onChange={(model, level) => action(async () => { await ahaClient.api('PATCH', '/api/tasks/model', { taskId: task.taskId, modelId: model, effort: level }); })} />
           </label>}
@@ -236,6 +239,16 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           {!done && <button className="aha-btn" disabled={busy || task.status === 'cancelling'}
             onClick={() => void action(async () => { await taskCall('aha_task_cancel', { taskId: task.taskId }); })}>取消任务</button>}
           {result?.error && <div className="aha-notice error">{result.error}</div>}
+          {done && result?.error && <button className="aha-btn aha-btn-sm" onClick={() => {
+            setParent(task.taskId);
+            setWorkspace(task.cwd);
+            setAgentId(task.agentId);
+            setModelId(task.nextModel?.modelId ?? task.modelId);
+            setEffort(task.nextModel ? task.nextModel.effort : task.effort);
+            setPrompt('');
+            setRequestId(crypto.randomUUID());
+            setCreating(true);
+          }}>在新会话续跑</button>}
           {(result?.text || currentEvents.some(({ event }) => event.type === 'text_delta')) && <pre className="aha-task-output">{
             result?.text ?? currentEvents.map(({ event }) => event.type === 'text_delta' ? event.text : '').join('')
           }</pre>}

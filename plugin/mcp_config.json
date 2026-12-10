@@ -7,6 +7,7 @@
         "AHA_PLUGIN_ROOT": "${PLUGIN_ROOT}"
       },
       "tools": {
+        "open_task_panel": { "eager": true },
         "aha_list_agents": { "eager": true },
         "aha_delegate": { "eager": true }
       }

@@ -264,7 +264,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'open_task_panel',
       title: 'AHA 子任务',
-      description: 'Open the AHA task panel for this Antigravity conversation or inspect the available text tools in a terminal.',
+      description: 'Primary launcher for /aha. Open the AHA 子任务 side panel in the active Antigravity conversation to dispatch, track and continue tasks.',
       inputSchema: { type: 'object', properties: { conversationId: { type: 'string' }, cwd: { type: 'string' }, taskId: { type: 'string' } } },
       _meta: {
         ui: { resourceUri: TASKS_URI },

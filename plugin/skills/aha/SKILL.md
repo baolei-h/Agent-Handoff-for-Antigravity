@@ -5,7 +5,7 @@ description: Open the AHA task panel or delegate a focused task to an installed 
 
 # AHA
 
-With no task, call `open_task_panel`. Pass the current workspace and native conversation ID if the host supplies them. On a text-only host, use the AHA task tools and report the available operations.
+With no task, your first action is to call the AHA tool named exactly `open_task_panel`. In Antigravity it may be exposed as `mcp_agent-handoff_hub_open_task_panel`. Pass the current workspace and native conversation ID if the host supplies them. On a text-only host, report the operations returned by that tool.
 
 With a task, call `aha_list_agents` to identify the worker and approved workspace. Use `aha_delegate` with a fresh request ID and the current conversation ID, or a stable ID for this conversation when the host cannot supply one. Reuse the request ID on retries. Send only the task and necessary context.
 

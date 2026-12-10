@@ -658,6 +658,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
           )}
         </div>
 
+        {taskMode && <div ref={setTaskListHost} className="aha-task-sidebar" />}
         {/* Bottom Agent Status Strip + Settings */}
         <div className="aha-agent-strip">
           <div className="aha-agent-strip-head">
@@ -723,7 +724,6 @@ export const Workbench: React.FC<WorkbenchProps> = ({
             })}
           </div>
         </div>
-        {taskMode && <div ref={setTaskListHost} className="aha-task-sidebar" />}
       </aside>
 
       {/* Center Pane */}
