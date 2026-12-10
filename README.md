@@ -12,6 +12,8 @@ The Antigravity model can delegate to any installed, enabled AHA agent, includin
 
 Select **委派任务** (Delegate task) in Workbench. Pick the agent, model, effort and permission mode, and allow the directory from the form if needed. Use **子任务** (Tasks) in the sidebar to inspect the queue, approve work, read results, or select a model for the next turn. Use `/aha` in a native conversation to open the task panel or request delegation.
 
+After updating an existing installation, open Plugins → Installed → Agent Handoff → MCP. Select Restart from the `hub` actions menu, then try `/aha` in a new conversation.
+
 Workspace roots and concurrency are saved in `%USERPROFILE%\.gemini\aha-data\task-settings.json` (or `AHA_DATA_DIR`). AHA runs up to two distinct agent types at once. Any number of tasks may share an active type, with overlapping directories serialized.
 
 ```json
