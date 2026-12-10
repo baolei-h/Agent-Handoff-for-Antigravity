@@ -23,7 +23,7 @@ function copyRecursive(srcDir, dstDir) {
   }
 }
 
-const requiredDist = ['daemon.mjs', 'mcp.mjs', 'hook.mjs', 'workbench.html', 'aux.html'];
+const requiredDist = ['daemon.mjs', 'mcp.mjs', 'hook.mjs', 'workbench.html', 'aux.html', 'aha.mjs', 'aha.cmd'];
 for (const file of requiredDist) {
   const full = path.join(DIST_SRC, file);
   if (!fs.existsSync(full)) {

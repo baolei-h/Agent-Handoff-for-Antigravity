@@ -987,6 +987,15 @@ export class SessionManager {
     await this.startTurn(sessionId, prompt);
   }
 
+  async prepareScheduledModel(sessionId: string, modelId: string, effort?: string): Promise<void> {
+    const session = this.store.getSession(sessionId);
+    if (!session?.scheduled) throw new HttpError(404, 'Scheduled session not found');
+    if (this.isTurnActive(sessionId, session)) throw new HttpError(409, 'A turn is already running');
+    if (session.modelId !== modelId || session.effort !== effort) {
+      await this.applyModelChange(sessionId, modelId, effort);
+    }
+  }
+
   async stopScheduledTurn(sessionId: string): Promise<void> {
     this.manualCancelSessions.add(sessionId);
     const runner = this.runners.get(sessionId);

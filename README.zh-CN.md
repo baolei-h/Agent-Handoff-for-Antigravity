@@ -10,7 +10,9 @@ AHA 是一个运行在 **Antigravity** 里的多 Agent 工作台插件。你可�
 
 Antigravity 主智能体可通过 MCP 异步派发任务给已安装、启用的 AHA Agent，包括在工作台中注册的自定义 stdio ACP Agent。子任务使用本机已有的登录状态，模型默认跟随 Agent / Magpie 设置。工作台和原生接力面板继续可用。
 
-在 `%USERPROFILE%\.gemini\aha-data`（或 `AHA_DATA_DIR`）内创建 `task-settings.json`，填写允许派发任务的工作区，再重启 v0.4.0 守护进程。升级后重开 Antigravity 或重新加载 MCP 服务器以发现工具。允许目录默认空置，并发上限默认 2，可设为 1–16。
+在工作台点击 **委派任务**，选择 Agent、模型、思考强度和权限。首次使用某目录时可点 **允许此目录**。左侧 **子任务** 显示排队、运行、审批和结果。排队时可换本轮模型，执行期间可预选下一轮模型。原生对话输入 `/aha` 打开子任务面板，也可以跟上委派要求。
+
+工作区与并发设置保存在 `%USERPROFILE%\.gemini\aha-data\task-settings.json`（或 `AHA_DATA_DIR`）。可同时运行最多两种 Agent。同一种 Agent 的子任务数量不受这个上限限制，重叠目录仍需串行。
 
 ```json
 {
@@ -33,7 +35,19 @@ Antigravity 主智能体可通过 MCP 异步派发任务给已安装、启用的
 
 网络重试使用同一个 `requestId` 和相同参数。经过真实路径解析后，相同或互相包含的工作目录会串行执行。默认超时五分钟，从取得执行槽开始计时。守护进程重启后继续处理排队任务，执行结果未知的任务标记为 `interrupted`，由调用方检查工作区再决定是否重试。
 
-主对话历史只在调用方显式摘录进提示或 `context` 时传入。子 Agent 采用 `ask`，它发出的权限请求在工作台处理。Antigravity 对调用 MCP 工具本身有独立的许可设置。目录白名单和互斥适用于 AHA 调度范围。子进程以本机账户运行，文件系统和网络的强制隔离依赖 Agent 自带沙箱或操作系统，因此应只注册可信的 ACP 可执行文件。
+主对话历史只在调用方显式摘录进提示或 `context` 时传入。MCP 自主委派采用 `ask`。用户可在工作台或本机命令中主动选择任务权限。待审批请求可在工作台和原生子任务面板处理。
+
+### PowerShell 直接调用
+
+```powershell
+$env:Path = "$env:USERPROFILE\.gemini\config\plugins\agent-handoff\dist;$env:Path"
+aha --help
+aha allow --cwd .
+aha delegate --agent codebuddy --cwd . "分析测试覆盖率"
+aha tasks
+```
+
+用 `aha status <任务ID>`、`aha wait <任务ID>`、`aha result <任务ID>`、`aha cancel <任务ID>` 或 `aha continue <任务ID> "后续问题"` 管理任务。用 `aha model <任务ID> --model <模型ID>` 选择排队或下一轮的模型。命令输出 JSON。
 
 构建后可运行 `npm run verify:tasks`，用测试 ACP Agent 验证调度、审批、幂等、失败、超时、并发和守护进程重启。
 

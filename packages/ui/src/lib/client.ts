@@ -99,7 +99,7 @@ export interface ToolHint {
   conversationId?: string;
   sessionId?: string;
   cwd?: string;
-  view?: 'workbench' | 'aux';
+  view?: 'workbench' | 'aux' | 'tasks';
   [key: string]: unknown;
 }
 

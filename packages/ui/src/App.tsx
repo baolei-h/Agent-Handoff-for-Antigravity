@@ -16,8 +16,10 @@ import { SettingsModal } from './components/SettingsModal.tsx';
 import { ahaClient, type CreateSessionInput, type TransportMode } from './lib/client.ts';
 import { AuxHandoff } from './views/AuxHandoff.tsx';
 import { Workbench } from './views/Workbench.tsx';
+import { TaskPanel } from './components/TaskPanel.tsx';
 
-function detectInitialView(): 'workbench' | 'aux' {
+function detectInitialView(): 'workbench' | 'aux' | 'tasks' {
+  if (window.__AHA_VIEW__ === 'tasks') return 'tasks';
   if (window.__AHA_VIEW__ === 'aux') return 'aux';
   try {
     const q = new URLSearchParams(window.location.search).get('view');
@@ -122,7 +124,8 @@ const DEFAULT_PROCESS_SETTINGS: ProcessSettings = {
 };
 
 export const App: React.FC = () => {
-  const [viewMode, setViewMode] = useState<'workbench' | 'aux'>(detectInitialView);
+  const [viewMode, setViewMode] = useState(detectInitialView);
+  const [taskHint, setTaskHint] = useState<string>();
   const [bootState, setBootState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [bootError, setBootError] = useState<string>('');
 
@@ -232,9 +235,10 @@ export const App: React.FC = () => {
       setUpdateStatus(nextUpdate);
     });
     const offHint = ahaClient.onToolHint((hint) => {
-      if (hint.view === 'aux' || hint.view === 'workbench') {
+      if (hint.view === 'aux' || hint.view === 'workbench' || hint.view === 'tasks') {
         setViewMode(hint.view);
       }
+      if (hint.view === 'tasks') setTaskHint(typeof hint.taskId === 'string' ? hint.taskId : undefined);
       if (typeof hint.conversationId === 'string' && hint.conversationId) {
         setInitialConversationId(hint.conversationId);
       }
@@ -711,7 +715,11 @@ export const App: React.FC = () => {
 
   return (
     <>
-      {viewMode === 'aux' ? (
+      {viewMode === 'tasks' ? (
+        <TaskPanel agents={agents} sessions={visibleSessions} modelPrefs={modelPrefs} nativeSessions={nativeSessions}
+          cwd={selectedCwd} native source={initialConversationId} taskHint={taskHint}
+          onFavorite={handleToggleFavoriteModel} onProbe={handleProbeAgent} onToast={showToast} />
+      ) : viewMode === 'aux' ? (
         <AuxHandoff
           agents={agents}
           sessions={visibleSessions}

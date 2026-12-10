@@ -1,5 +1,5 @@
 interface Window {
-  __AHA_VIEW__?: 'workbench' | 'aux';
+  __AHA_VIEW__?: 'workbench' | 'aux' | 'tasks';
 }
 
 declare module 'dompurify' {

@@ -10,7 +10,9 @@ AHA is a multi-agent workbench plugin for **Antigravity**. It lets you run multi
 
 The Antigravity model can delegate to any installed, enabled AHA agent, including custom stdio ACP agents configured in Workbench. Tasks use the existing local logins and the Agent/Magpie default model unless the caller selects a model. The Workbench and native handoff panel remain available.
 
-Create `task-settings.json` in `%USERPROFILE%\.gemini\aha-data` (or your `AHA_DATA_DIR`) and restart the v0.4.0 daemon. Set `workspaceRoots` to the projects you want to allow. The allowed list starts empty and `maxConcurrent` defaults to 2 (range 1–16). Restart Antigravity or reload its MCP server to discover the tools after updating.
+Select **委派任务** (Delegate task) in Workbench. Pick the agent, model, effort and permission mode, and allow the directory from the form if needed. Use **子任务** (Tasks) in the sidebar to inspect the queue, approve work, read results, or select a model for the next turn. Use `/aha` in a native conversation to open the task panel or request delegation.
+
+Workspace roots and concurrency are saved in `%USERPROFILE%\.gemini\aha-data\task-settings.json` (or `AHA_DATA_DIR`). AHA runs up to two distinct agent types at once. Any number of tasks may share an active type, with overlapping directories serialized.
 
 ```json
 {
@@ -33,7 +35,19 @@ In a native conversation, ask Antigravity to use AHA to delegate a focused task.
 
 Reuse the same `requestId` and arguments for a network retry. Tasks with overlapping canonical working directories run one at a time, including parent and child directories. The execution deadline defaults to five minutes and starts when a task gets a slot. Queued work survives a daemon restart. In-flight work whose outcome is unknown is marked `interrupted` for review. The scheduler leaves such work for the caller to reconcile.
 
-Delegation sends the task prompt and optional context. For worker tool requests, AHA uses `ask` and surfaces approvals in Workbench. Antigravity separately controls permission to call its MCP tools. The workspace allowlist and overlapping-directory locks apply to AHA scheduled tasks. Worker processes run with the local account. Filesystem and network isolation depend on the worker's own sandbox or operating-system controls, so register only trusted ACP executables. The scheduler never reads a native conversation transcript to construct a task.
+Delegation sends the task prompt and optional context. Autonomous MCP delegation uses `ask`. The operator can choose a permission mode in Workbench or via the local command. Workbench and the native task panel show approvals.
+
+In PowerShell, add the installed plugin's `dist` directory to your session's `PATH` to run `aha` directly.
+
+```powershell
+$env:Path = "$env:USERPROFILE\.gemini\config\plugins\agent-handoff\dist;$env:Path"
+aha --help
+aha allow --cwd .
+aha delegate --agent codebuddy --cwd . "Explain the test coverage"
+aha tasks
+```
+
+Commands return JSON. Use `aha status`, `wait`, `result`, `cancel`, `model` or `continue` with the task ID.
 
 Run `npm run verify:tasks` after building to exercise dispatch, permission requests, idempotency, failure and timeout, concurrency and restart through a test ACP agent.
 

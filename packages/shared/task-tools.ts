@@ -5,6 +5,8 @@ const target = z.object({ taskId: id }).strict();
 const prompt = z.string().trim().min(1).max(32_768);
 const timeout = z.int().min(100).max(3_600_000).optional();
 const context = z.string().trim().max(16_384).optional();
+export const taskModelSchema = z.object({ taskId: id, modelId: id, effort: id.optional() }).strict();
+export const localPermissionSchema = z.enum(['ask', 'auto-edit', 'yolo']);
 const requestId = id.describe('Unique request key. Reuse the exact key and arguments only when retrying this request.');
 const stop = 'Terminal states are succeeded, failed, cancelled, timed_out and interrupted.';
 
@@ -56,6 +58,7 @@ export const taskTools = {
 };
 
 export type TaskToolName = keyof typeof taskTools;
+export const localDelegateSchema = taskTools.aha_delegate.schema.extend({ permissionMode: localPermissionSchema.optional() });
 export function isTaskTool(name: string): name is TaskToolName {
   return Object.hasOwn(taskTools, name);
 }

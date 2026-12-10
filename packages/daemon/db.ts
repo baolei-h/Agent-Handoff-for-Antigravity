@@ -133,6 +133,23 @@ export class Store {
     return rows.map(({ json }) => JSON.parse(json) as TaskRecord);
   }
 
+  recentTasks(before = 0): Array<{ position: number; task: TaskRecord; latestForSession: boolean }> {
+    const rows = this.db.prepare(`
+      SELECT t.rowid AS position, t.json,
+        NOT EXISTS(SELECT 1 FROM scheduled_tasks n WHERE n.session_id = t.session_id AND n.rowid > t.rowid) AS latest
+      FROM scheduled_tasks t
+      WHERE (? = 0 OR t.rowid < ?)
+      ORDER BY t.rowid DESC LIMIT 80
+    `).all(before, before) as { position: number; json: string; latest: number }[];
+    return rows.map(({ position, json, latest }) => ({ position, task: JSON.parse(json), latestForSession: Boolean(latest) }));
+  }
+
+  isLatestTask(task: TaskRecord): boolean {
+    const row = this.db.prepare('SELECT id FROM scheduled_tasks WHERE session_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(task.sessionId) as { id: string } | undefined;
+    return row?.id === task.taskId;
+  }
+
   claimScheduler(): void {
     // Simultaneous MCP clients can both start a daemon before daemon.json exists.
     this.db.exec('BEGIN IMMEDIATE');

@@ -6,6 +6,12 @@ const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', 
 let sessionId;
 let permission;
 let prompts = 0;
+let currentModel = 'fixture-model-a';
+const modelState = () => ({
+  models: { currentModelId: currentModel, availableModels: [
+    { modelId: 'fixture-model-a', name: 'Fixture A' }, { modelId: 'fixture-model-b', name: 'Fixture B' },
+  ] },
+});
 
 function update(sessionUpdate, fields) {
   send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } });
@@ -24,9 +30,12 @@ input.on('line', (line) => {
       return send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
     case 'session/new':
       sessionId = randomUUID();
-      return send({ id, result: { sessionId } });
+      return send({ id, result: { sessionId, ...modelState() } });
     case 'session/load':
       sessionId = params.sessionId;
+      return send({ id, result: modelState() });
+    case 'session/set_model':
+      currentModel = params.modelId;
       return send({ id, result: {} });
     case 'session/prompt': {
       prompts += 1;

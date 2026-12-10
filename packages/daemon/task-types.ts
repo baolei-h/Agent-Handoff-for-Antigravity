@@ -1,3 +1,5 @@
+import type { PermissionMode } from '../shared/types.ts';
+
 export type TaskStatus =
   | 'queued' | 'running' | 'waiting_approval' | 'cancelling'
   | 'succeeded' | 'failed' | 'cancelled' | 'timed_out' | 'interrupted';
@@ -12,13 +14,25 @@ export interface TaskSummary {
   cwd: string;
   modelId: string;
   effort?: string;
-  permissionMode: 'ask';
+  permissionMode: PermissionMode;
+  effectiveModel?: string;
+  effectiveEffort?: string;
   status: TaskStatus;
   timeoutMs: number;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
   pendingApprovals: number;
+}
+
+export interface TaskModel {
+  modelId: string;
+  effort?: string;
+}
+
+export interface ManagedTask extends TaskSummary {
+  nextModel?: TaskModel;
+  latestForSession: boolean;
 }
 
 export interface TaskResult {

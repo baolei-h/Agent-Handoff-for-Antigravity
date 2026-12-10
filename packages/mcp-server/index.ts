@@ -19,6 +19,7 @@ import { z } from 'zod';
 const VERSION = APP_VERSION;
 const WORKBENCH_URI = 'ui://aha/workbench.html';
 const AUX_URI = 'ui://aha/aux.html';
+const TASKS_URI = 'ui://aha/tasks.html';
 const MCP_APP_MIME = 'text/html;profile=mcp-app';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -168,6 +169,11 @@ const server = new Server(
   { name: 'agent-handoff-hub', version: VERSION },
   { capabilities: { tools: {}, resources: {} } },
 );
+const hasUi = () => {
+  const extensions = server.getClientCapabilities()?.extensions;
+  return Boolean(extensions?.['io.modelcontextprotocol/ui'] || extensions?.['com.google.antigravity/ui']);
+};
+const appTools = new Set(['aha_bootstrap', 'aha_api', 'aha_events']);
 
 server.setRequestHandler(ListResourcesRequestSchema, async () => {
   const info = readJson<DaemonInfo | null>(daemonInfoPath(), null);
@@ -188,18 +194,20 @@ server.setRequestHandler(ListResourcesRequestSchema, async () => {
         mimeType: MCP_APP_MIME,
         _meta: resourceMeta(port),
     },
+      { uri: TASKS_URI, name: 'AHA 子任务', mimeType: MCP_APP_MIME, _meta: resourceMeta(port) },
   ],
   };
 });
 
 server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
   const uri = req.params.uri;
-  if (uri !== WORKBENCH_URI && uri !== AUX_URI) {
+  if (uri !== WORKBENCH_URI && uri !== AUX_URI && uri !== TASKS_URI) {
     throw new Error(`Unknown resource URI: ${uri}`);
   }
   const daemon = await ensureDaemon();
   const file = uiHtmlPath(uri === WORKBENCH_URI ? 'workbench' : 'aux');
-  const html = fs.readFileSync(file, 'utf8');
+  const source = fs.readFileSync(file, 'utf8');
+  const html = uri === TASKS_URI ? source.replace('window.__AHA_VIEW__="aux";', 'window.__AHA_VIEW__="tasks";') : source;
   return {
     contents: [
       {
@@ -254,6 +262,17 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
     },
     {
+      name: 'open_task_panel',
+      title: 'AHA 子任务',
+      description: 'Open the AHA task panel for this Antigravity conversation or inspect the available text tools in a terminal.',
+      inputSchema: { type: 'object', properties: { conversationId: { type: 'string' }, cwd: { type: 'string' }, taskId: { type: 'string' } } },
+      _meta: {
+        ui: { resourceUri: TASKS_URI },
+        'ui/resourceUri': TASKS_URI,
+        'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane', title: 'AHA 子任务' }] },
+      },
+    },
+    {
       name: 'aha_bootstrap',
       description: 'App-only bootstrap returning initial AHA daemon state and local WebSocket connection info.',
       inputSchema: {
@@ -300,12 +319,22 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       description,
       inputSchema: { ...z.toJSONSchema(schema), type: 'object' as const },
     })),
-  ],
+  ].filter(({ name }) => !appTools.has(name) || hasUi()),
 }));
 
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const name = req.params.name;
   const args = (req.params.arguments ?? {}) as Record<string, unknown>;
+
+  if (appTools.has(name) && !hasUi()) throw new Error('This operation requires an MCP App host');
+  if (name === 'open_task_panel') {
+    const hints = Object.fromEntries(['conversationId', 'cwd', 'taskId']
+      .filter((key) => typeof args[key] === 'string').map((key) => [key, args[key]]));
+    return {
+      content: [{ type: 'text', text: hasUi() ? 'AHA task panel opened.' : 'Use aha_list_agents, aha_delegate, aha_task_status and aha_task_result here. In PowerShell use aha --help.' }],
+      structuredContent: { ...hints, view: 'tasks' },
+    };
+  }
 
   if (isTaskTool(name)) {
     // Antigravity sometimes includes its display summary inside lazy tool arguments.
@@ -357,7 +386,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         bootstrap: res.data,
         ws: {
           port: res.daemon.port,
-          token: res.daemon.token,
+          token: res.daemon.wsToken ?? res.daemon.token,
         },
       },
     };

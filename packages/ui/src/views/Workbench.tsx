@@ -20,6 +20,7 @@ import {
 } from '../lib/agents.ts';
 import type { CreateSessionInput, TransportMode } from '../lib/client.ts';
 import { Icon } from '../components/Icon.tsx';
+import { TaskPanel } from '../components/TaskPanel.tsx';
 
 interface WorkbenchProps {
   agents: AgentDescriptor[];
@@ -96,6 +97,9 @@ export const Workbench: React.FC<WorkbenchProps> = ({
   onToast,
 }) => {
   const [launcherMode, setLauncherMode] = useState<'new' | 'handoff'>('new');
+  const [taskMode, setTaskMode] = useState<'list' | 'compose' | null>(null);
+  const [taskListHost, setTaskListHost] = useState<HTMLDivElement | null>(null);
+  const [taskFormKey, setTaskFormKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(() => {
     try { return localStorage.getItem('aha.rightPaneOpen') === 'true'; } catch { return false; }
@@ -499,6 +503,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               type="button"
               className="aha-btn aha-btn-primary aha-btn-sm"
               onClick={() => {
+                setTaskMode(null);
                 setLauncherMode('new');
                 setSidebarOpen(false);
                 onSelectSession(null);
@@ -510,6 +515,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               type="button"
               className="aha-btn aha-btn-sm"
               onClick={() => {
+                setTaskMode(null);
                 setLauncherMode('handoff');
                 setSidebarOpen(false);
                 onSelectSession(null);
@@ -520,9 +526,15 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               接力
             </button>
           </div>
+          <div className="aha-sidebar-actions">
+            <button type="button" className="aha-btn aha-btn-sm"
+              onClick={() => { setTaskMode('compose'); setTaskFormKey((key) => key + 1); setSidebarOpen(false); }}>+ 委派任务</button>
+            <button type="button" className="aha-btn aha-btn-sm" aria-pressed={Boolean(taskMode)}
+              onClick={() => { setTaskMode(taskMode ? null : 'list'); setSidebarOpen(false); }}>{taskMode ? '会话' : '子任务'}</button>
+          </div>
 
           {/* Project filter toggle + quick search */}
-          <div className="aha-sidebar-filter">
+          <div className="aha-sidebar-filter" hidden={Boolean(taskMode)}>
             <div className="aha-tabs" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
               <button
                 type="button"
@@ -565,7 +577,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
         </div>
 
         {/* Session List (Current Project flat OR All Projects collapsible tree groups) */}
-        <div className="aha-session-list">
+        <div className="aha-session-list" hidden={Boolean(taskMode)}>
           {scope === 'current' ? (
             currentProjectSessions.length === 0 ? (
               <div style={{ padding: '18px 10px', textAlign: 'center', color: 'var(--aha-fg-3)', fontSize: 12, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center' }}>
@@ -711,11 +723,17 @@ export const Workbench: React.FC<WorkbenchProps> = ({
             })}
           </div>
         </div>
+        {taskMode && <div ref={setTaskListHost} className="aha-task-sidebar" />}
       </aside>
 
       {/* Center Pane */}
       <main className="aha-center">
-        {activeSession ? (
+        {taskMode ? (
+          <TaskPanel key={taskFormKey} agents={agents} sessions={sessions} modelPrefs={modelPrefs}
+            nativeSessions={nativeSessions} cwd={selectedCwd} source={activeSession?.sourceNativeConversationId ?? activeSession?.id}
+            compose={taskMode === 'compose'} listHost={taskListHost} onProbe={onProbeAgent}
+            onFavorite={onToggleFavorite} onToast={onToast} />
+        ) : activeSession ? (
           <ChatView
             key={activeSession.id}
             session={activeSession}

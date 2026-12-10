@@ -1904,7 +1904,7 @@ rl.on('line', (line) => {
 
       const init = await mcp.request('initialize', {
         protocolVersion: '2024-11-05',
-        capabilities: {},
+        capabilities: { extensions: { 'io.modelcontextprotocol/ui': {} } },
         clientInfo: { name: 'aha-verify', version: APP_VERSION },
       });
       assert.ok(init?.serverInfo?.name, 'MCP initialize missing serverInfo.name');
@@ -1958,7 +1958,7 @@ rl.on('line', (line) => {
       const bootCall = await mcp.request('tools/call', { name: 'aha_bootstrap', arguments: {} });
       assert.ok(!JSON.stringify(bootCall?.content ?? []).includes(daemon.info.token), 'aha_bootstrap leaked daemon token in text content');
       assert.equal(bootCall?.structuredContent?.ws?.port, daemon.info.port, 'aha_bootstrap ws.port mismatch');
-      assert.equal(bootCall?.structuredContent?.ws?.token, daemon.info.token, 'aha_bootstrap ws.token mismatch');
+      assert.equal(bootCall?.structuredContent?.ws?.token, daemon.info.wsToken, 'aha_bootstrap ws.token mismatch');
 
       const apiCall = await mcp.request('tools/call', {
         name: 'aha_api',

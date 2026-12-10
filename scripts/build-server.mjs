@@ -14,6 +14,7 @@ const banner = {
 
 const targets = [
   { entry: 'packages/daemon/main.ts', outfile: 'dist/daemon.mjs' },
+  { entry: 'packages/daemon/task-cli.ts', outfile: 'dist/aha.mjs' },
   { entry: 'packages/mcp-server/index.ts', outfile: 'dist/mcp.mjs' },
   { entry: 'packages/hook/index.ts', outfile: 'dist/hook.mjs' },
 ];
@@ -33,3 +34,5 @@ for (const t of targets) {
   const size = fs.statSync(path.join(ROOT, t.outfile)).size;
   console.log(`[build:server] ${t.outfile} (${(size / 1024).toFixed(1)} KiB)`);
 }
+
+fs.writeFileSync(path.join(DIST, 'aha.cmd'), '@echo off\r\nnode "%~dp0aha.mjs" %*\r\n');

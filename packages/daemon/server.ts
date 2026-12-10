@@ -21,6 +21,7 @@ export interface DaemonInfo {
   pid: number;
   port: number;
   token: string;
+  wsToken?: string;
   startedAt: number;
   version: string;
 }
@@ -89,6 +90,7 @@ export async function startDaemonServer(deps: {
 }): Promise<DaemonServerHandle> {
   const { store, discovery, sessions, updater, tasks } = deps;
   const token = crypto.randomBytes(32).toString('hex');
+  const wsToken = crypto.randomBytes(32).toString('hex');
   const desiredPort = deps.port ?? (process.env.AHA_PORT ? Number(process.env.AHA_PORT) : 0);
 
   const onProbeDone = () => {
@@ -114,6 +116,28 @@ export async function startDaemonServer(deps: {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/tasks') {
+        const before = Number(url.searchParams.get('before') ?? 0);
+        if (!Number.isSafeInteger(before) || before < 0) throw new HttpError(400, 'Invalid task cursor');
+        sendJson(res, 200, tasks.list(before));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/tasks/delegate') {
+        sendJson(res, 200, tasks.delegateLocally(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/tasks/continue') {
+        sendJson(res, 200, tasks.continueLocally(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'PATCH' && pathname === '/api/tasks/model') {
+        sendJson(res, 200, tasks.changeModel(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/tasks/workspace') {
+        sendJson(res, 200, tasks.allowWorkspace((await readJsonBody(req))?.cwd));
+        return;
+      }
       const tool = pathname.match(/^\/api\/tasks\/([a-z_]+)$/)?.[1];
       if (method === 'POST' && tool && isTaskTool(tool)) {
         const disconnect = new AbortController();
@@ -565,7 +589,7 @@ export async function startDaemonServer(deps: {
         return;
       }
       const qToken = url.searchParams.get('token') || bearerTokenFromHeader(req.headers.authorization);
-      if (!qToken || !timingSafeMatch(qToken, token)) {
+      if (!qToken || (!timingSafeMatch(qToken, wsToken) && !timingSafeMatch(qToken, token))) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();
         return;
@@ -606,6 +630,7 @@ export async function startDaemonServer(deps: {
     pid: process.pid,
     port: listenPort,
     token,
+    wsToken,
     startedAt: Date.now(),
     version: DAEMON_VERSION,
   };

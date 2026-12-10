@@ -2,18 +2,18 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { z } from 'zod';
-import { taskTools, type TaskToolName } from '../shared/task-tools.ts';
+import { localDelegateSchema, taskModelSchema, taskTools, type TaskToolName } from '../shared/task-tools.ts';
 import type { StreamEvent } from '../shared/types.ts';
 import type { Store } from './db.ts';
 import type { Discovery } from './discovery.ts';
-import { dataDir } from './paths.ts';
+import { atomicWriteJson, dataDir } from './paths.ts';
 import { HttpError, type SessionManager } from './sessions.ts';
-import type { TaskRecord, TaskResult, TaskStatus, TaskSummary } from './task-types.ts';
+import type { ManagedTask, TaskModel, TaskRecord, TaskResult, TaskStatus, TaskSummary } from './task-types.ts';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
 const RESULT_LIMIT = 65_536;
 const RESULT_PAGE = 8192;
-const MAX_PENDING = 128;
+const MAX_AGENT_TYPES = 2;
 
 interface ActiveTask {
   task: TaskRecord;
@@ -49,7 +49,7 @@ function readSettings(): { maxConcurrent: number; workspaceRoots: string[]; sett
       !Array.isArray(workspaceRoots) || !workspaceRoots.every((root) => typeof root === 'string')) {
       throw new Error('Invalid settings');
     }
-    return { maxConcurrent, workspaceRoots: [...new Set<string>(workspaceRoots.map(directory))] };
+    return { maxConcurrent: Math.min(MAX_AGENT_TYPES, maxConcurrent), workspaceRoots: [...new Set<string>(workspaceRoots.map(directory))] };
   } catch {
     return { maxConcurrent: 2, workspaceRoots: [], settingsError: 'Check task-settings.json and restart the AHA daemon' };
   }
@@ -73,11 +73,11 @@ function boundedError(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 1500);
 }
 
-type DelegateInput = z.infer<typeof taskTools.aha_delegate.schema>;
+type DelegateInput = z.infer<typeof localDelegateSchema>;
 type ContinueInput = z.infer<typeof taskTools.aha_task_continue.schema>;
 
 export class TaskScheduler {
-  private readonly settings = readSettings();
+  private settings = readSettings();
   private readonly active = new Map<string, ActiveTask>();
   private readonly waiters = new Map<string, Set<() => void>>();
   private readonly unsubscribe: () => void;
@@ -102,6 +102,55 @@ export class TaskScheduler {
 
   start(): void {
     this.drain();
+  }
+
+  list(before = 0): { tasks: ManagedTask[]; nextCursor: number | null; settings: ReturnType<typeof readSettings> } {
+    const page = this.store.recentTasks(before);
+    const tasks = page.map(({ task, latestForSession }) => ({
+      ...task.summary,
+      nextModel: latestForSession ? this.getNextModel(task.sessionId) : undefined,
+      latestForSession,
+    }));
+    return { tasks, nextCursor: page.length === 80 ? page.at(-1)!.position : null, settings: this.settings };
+  }
+
+  allowWorkspace(input: unknown): ReturnType<typeof readSettings> {
+    if (typeof input !== 'string') throw new HttpError(400, 'cwd is required');
+    const cwd = directory(input);
+    const workspaceRoots = [...new Set([...this.settings.workspaceRoots, cwd])];
+    atomicWriteJson(path.join(dataDir(), 'task-settings.json'), { workspaceRoots, maxConcurrent: this.settings.maxConcurrent });
+    this.settings = { workspaceRoots, maxConcurrent: this.settings.maxConcurrent };
+    return this.settings;
+  }
+
+  delegateLocally(input: unknown): TaskSummary {
+    const parsed = localDelegateSchema.safeParse(input);
+    if (!parsed.success) throw new HttpError(400, parsed.error.issues.map(({ message }) => message).join(', '));
+    return this.delegate(parsed.data);
+  }
+
+  continueLocally(input: unknown): TaskSummary {
+    return this.continueTask(this.parse('aha_task_continue', input), true);
+  }
+
+  changeModel(input: unknown): ManagedTask {
+    const parsed = taskModelSchema.safeParse(input);
+    if (!parsed.success) throw new HttpError(400, 'taskId and modelId are required');
+    const { taskId, ...model } = parsed.data;
+    const task = this.get(taskId);
+    if (!this.store.isLatestTask(task)) throw new HttpError(409, 'Select the latest task in this session to change the model');
+    if (task.status === 'queued') {
+      Object.assign(task.summary, { ...model, effort: model.effort });
+      this.store.saveTask(task);
+      this.store.setKv(`task-model:${task.sessionId}`, null);
+    } else {
+      this.store.setKv(`task-model:${task.sessionId}`, model);
+    }
+    return { ...task.summary, latestForSession: true, nextModel: this.getNextModel(task.sessionId) };
+  }
+
+  private getNextModel(sessionId: string): TaskModel | undefined {
+    return this.store.getKv<TaskModel | null>(`task-model:${sessionId}`, null) ?? undefined;
   }
 
   async call(name: TaskToolName, input: unknown, signal?: AbortSignal): Promise<unknown> {
@@ -181,32 +230,38 @@ export class TaskScheduler {
     if (!this.discovery.spec(input.agentId)) throw new HttpError(400, 'Agent is disabled, unknown or unavailable');
     return this.enqueue(input, hash, {
       sessionId: randomUUID(), sourceSessionId, cwd, agentId: input.agentId,
-      parentTaskId: parent?.taskId, modelId: input.modelId ?? 'default', effort: input.effort,
+      parentTaskId: parent?.taskId, modelId: input.modelId ?? 'default', effort: input.effort, permissionMode: input.permissionMode ?? 'ask',
     });
   }
 
-  private continueTask(input: ContinueInput): TaskSummary {
+  private continueTask(input: ContinueInput, local = false): TaskSummary {
+    const task = this.get(input.taskId);
+    if (!local && task.summary.permissionMode !== 'ask') {
+      throw new HttpError(403, 'This worker uses operator-selected permissions. Continue it in Workbench or the local AHA command.');
+    }
     const hash = fingerprint('continue', input);
     const previous = this.retry(input.requestId, hash);
     if (previous) return previous;
-    const task = this.get(input.taskId);
-    if (!task.result || this.store.pendingTasks(task.sessionId).length) {
+    if (!task.result || !this.store.isLatestTask(task) || this.store.pendingTasks(task.sessionId).length) {
       throw new HttpError(409, 'Wait for the session’s current task to finish before continuing');
     }
     if (!this.sessions.getSession(task.sessionId)) throw new HttpError(409, 'The worker session no longer exists');
     const { sessionId, sourceSessionId, parentTaskId, agentId, cwd, modelId, effort, timeoutMs } = task.summary;
     if (this.authorizeWorkspace(cwd) !== cwd) throw new HttpError(403, 'The workspace path has changed');
-    return this.enqueue({ ...input, timeoutMs: input.timeoutMs ?? timeoutMs }, hash, {
-      sessionId, sourceSessionId, parentTaskId, agentId, cwd, modelId, effort, continuedFromTaskId: task.taskId,
+    const nextModel = this.getNextModel(sessionId);
+    const summary = this.enqueue({ ...input, timeoutMs: input.timeoutMs ?? timeoutMs }, hash, {
+      sessionId, sourceSessionId, parentTaskId, agentId, cwd, modelId, effort, ...nextModel,
+      permissionMode: task.summary.permissionMode, continuedFromTaskId: task.taskId,
     });
+    this.store.setKv(`task-model:${sessionId}`, null);
+    return summary;
   }
 
   private enqueue(input: DelegateInput | ContinueInput, hash: string, session: Pick<TaskSummary,
-    'sessionId' | 'sourceSessionId' | 'parentTaskId' | 'continuedFromTaskId' | 'agentId' | 'cwd' | 'modelId' | 'effort'
+    'sessionId' | 'sourceSessionId' | 'parentTaskId' | 'continuedFromTaskId' | 'agentId' | 'cwd' | 'modelId' | 'effort' | 'permissionMode'
   >): TaskSummary {
-    if (this.store.pendingTasks().length >= MAX_PENDING) throw new HttpError(429, 'The task queue is full');
     const summary: TaskSummary = {
-      ...session, taskId: randomUUID(), status: 'queued', permissionMode: 'ask',
+      ...session, taskId: randomUUID(), status: 'queued',
       timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS, createdAt: Date.now(), pendingApprovals: 0,
     };
     this.store.saveTask({
@@ -218,18 +273,20 @@ export class TaskScheduler {
   }
 
   private drain(): void {
-    if (this.closed || this.active.size >= this.settings.maxConcurrent) return;
+    if (this.closed) return;
+    const activeTypes = new Set([...this.active.values()].map(({ task }) => task.summary.agentId));
     const blocked: string[] = [];
     for (const task of this.store.pendingTasks()) {
-      if (this.active.size >= this.settings.maxConcurrent) break;
       if (task.status !== 'queued') continue;
-      const cwd = task.summary.cwd;
+      const { cwd, agentId } = task.summary;
+      if (activeTypes.size >= this.settings.maxConcurrent && !activeTypes.has(agentId)) continue;
       const occupied = [...this.active.values()].map(({ task: current }) => current.summary.cwd);
       if ([...occupied, ...blocked].some((dir) => contains(dir, cwd) || contains(cwd, dir))) {
         blocked.push(cwd);
         continue;
       }
       const active: ActiveTask = { task, approvals: new Set(), result: { text: '', truncated: false } };
+      activeTypes.add(agentId);
       this.active.set(task.sessionId, active);
       active.done = this.execute(active).finally(() => {
         this.active.delete(task.sessionId);
@@ -252,11 +309,12 @@ export class TaskScheduler {
       if (!this.sessions.getSession(sessionId)) {
         if (task.summary.continuedFromTaskId) throw new HttpError(409, 'The worker session no longer exists');
         this.sessions.createSession({
-          cwd, agentId, modelId, effort, permissionMode: 'ask', sourceNativeConversationId: sourceSessionId,
+          cwd, agentId, modelId, effort, permissionMode: task.summary.permissionMode, sourceNativeConversationId: sourceSessionId,
           title: `Task · ${agentId} · ${task.taskId.slice(0, 8)}`,
         }, sessionId);
       }
-      await this.sessions.runScheduledTurn(sessionId, task.prompt!);
+      if (task.summary.continuedFromTaskId) await this.sessions.prepareScheduledModel(sessionId, modelId, effort);
+      if (!active.stop) await this.sessions.runScheduledTurn(sessionId, task.prompt!);
     } catch (error) {
       result.error ??= boundedError(error);
     } finally {
@@ -306,6 +364,11 @@ export class TaskScheduler {
   }
 
   private finish(task: TaskRecord, status: TaskStatus, result: TaskResult): void {
+    if (task.summary.startedAt !== undefined) {
+      const session = this.sessions.getSession(task.sessionId);
+      task.summary.effectiveModel = session?.effectiveModel;
+      task.summary.effectiveEffort = session?.effectiveEffort;
+    }
     task.throughSeq ??= task.fromSeq === undefined ? undefined : this.store.lastEventSeq(task.sessionId);
     task.result = result;
     task.prompt = undefined;

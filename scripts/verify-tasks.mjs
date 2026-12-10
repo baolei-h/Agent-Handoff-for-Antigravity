@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -36,9 +38,9 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     args: [workerPath], env: { AHA_TEST_PRIVATE: 'private fixture setting' }, defaultPermissionMode: 'yolo',
   };
 
-  async function api(route, body, token = daemon.token) {
+  async function api(route, body, token = daemon.token, method = body === undefined ? 'GET' : 'POST') {
     const res = await fetch(`http://127.0.0.1:${daemon.port}${route}`, {
-      method: body === undefined ? 'GET' : 'POST',
+      method,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(5000),
@@ -120,6 +122,11 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
       assert.ok(tool, name);
       assert.ok(!tool._meta?.ui?.visibility?.includes('app'));
     }
+    assert.ok(!tools.some(({ name }) => ['aha_api', 'aha_events', 'aha_bootstrap'].includes(name)));
+    await assert.rejects(mcp.callTool({ name: 'aha_bootstrap' }), /requires an MCP App host/);
+    const panel = await mcp.callTool({ name: 'open_task_panel' });
+    assert.equal(panel.structuredContent.view, 'tasks');
+    assert.equal((await api('/api/tasks', undefined, daemon.wsToken)).status, 401);
     assert.equal((await api('/api/tasks/aha_list_agents', {}, 'wrong-token')).status, 401);
     const registered = await api('/api/custom-agents', fixture);
     assert.equal(registered.status, 200, JSON.stringify(registered.data));
@@ -156,12 +163,16 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     assert.equal((await result(first)).result.text, 'approved');
     const reported = await call('aha_task_status', { taskId: first.taskId, toolSummary: 'Check work status' });
     assert.equal(reported.status, 'succeeded');
+    const modelUpdate = await api('/api/tasks/model', { taskId: first.taskId, modelId: 'fixture-model-b' }, daemon.token, 'PATCH');
+    assert.equal(modelUpdate.status, 200);
     const followup = { taskId: first.taskId, requestId: 'followup-fixture', prompt: 'test:normal' };
     const next = await call('aha_task_continue', followup);
     assert.notEqual(next.taskId, first.taskId);
     assert.equal(next.sessionId, first.sessionId);
     assert.equal(next.continuedFromTaskId, first.taskId);
-    await waitFor(next, 'succeeded');
+    const switched = await waitFor(next, 'succeeded');
+    assert.equal(switched.modelId, 'fixture-model-b');
+    assert.equal(switched.effectiveModel, 'fixture-model-b');
     assert.match((await result(next)).result.text, /^fixture answer 2 in /);
     assert.equal((await call('aha_task_continue', followup)).taskId, next.taskId);
     assert.equal((await result(first)).result.text, 'approved');
@@ -191,14 +202,25 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     assert.match((await result(timeout)).result.error, /timeout/);
   });
 
-  await t.test('two concurrent tasks, overlapping directory exclusion and cancellation', async () => {
+  await t.test('seven workers of one agent type, two distinct types and overlapping directory exclusion', async () => {
     const first = await delegate({ prompt: 'test:permission' });
     await waitFor(first, 'waiting_approval');
     const same = await delegate();
     const nested = await delegate({ cwd: childWorkspace });
-    const other = await delegate({ cwd: otherWorkspace, prompt: 'test:permission' });
+    for (const id of ['fixture-b', 'fixture-c']) {
+      assert.equal((await api('/api/custom-agents', { ...fixture, id, name: id })).status, 200);
+    }
+    const concurrent = [];
+    for (let index = 0; index < 6; index++) {
+      const cwd = path.join(root, `parallel-${index}`);
+      await fs.mkdir(cwd);
+      assert.equal((await api('/api/tasks/workspace', { cwd })).status, 200);
+      concurrent.push(await delegate({ cwd, prompt: 'test:permission', timeoutMs: 30_000 }));
+    }
+    await Promise.all(concurrent.map((task) => waitFor(task, 'waiting_approval')));
+    const other = await delegate({ agentId: 'fixture-b', cwd: otherWorkspace, prompt: 'test:permission' });
     await waitFor(other, 'waiting_approval');
-    const third = await delegate({ cwd: thirdWorkspace });
+    const third = await delegate({ agentId: 'fixture-c', cwd: thirdWorkspace });
     assert.equal((await status(same)).status, 'queued');
     assert.equal((await status(nested)).status, 'queued');
     assert.equal((await status(third)).status, 'queued');
@@ -206,11 +228,30 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     assert.equal((await cancel(first)).status, 'cancelling');
     await waitFor(first, 'cancelled');
     await waitFor(same, 'succeeded');
-    await waitFor(third, 'succeeded');
+    assert.equal((await status(third)).status, 'queued');
     assert.equal((await status(other)).status, 'waiting_approval');
     assert.equal((await api(`/api/sessions/${other.sessionId}/cancel`, {})).status, 200);
     await waitFor(other, 'cancelled');
+    await waitFor(third, 'succeeded');
     assert.equal((await cancel(other)).status, 'cancelled');
+    await Promise.all(concurrent.map(async (task) => { await cancel(task); await waitFor(task, 'cancelled'); }));
+  });
+
+  await t.test('PowerShell calls the Windows AHA command with user-selected permissions', async () => {
+    const cli = fileURLToPath(new URL(process.platform === 'win32' ? '../dist/aha.cmd' : '../dist/aha.mjs', import.meta.url));
+    const run = async (args) => {
+      const command = process.platform === 'win32' ? 'pwsh.exe' : process.execPath;
+      const argv = process.platform === 'win32'
+        ? ['-NoProfile', '-Command', '& $env:AHA_TEST_CLI ' + args.map((arg) => `'${arg.replaceAll("'", "''")}'`).join(' ')]
+        : [cli, ...args];
+      const { stdout } = await promisify(execFile)(command, argv, { env: { ...env, AHA_TEST_CLI: cli }, cwd: workspace, windowsHide: true });
+      return JSON.parse(stdout);
+    };
+    const task = await run(['delegate', '--agent', fixture.id, '--permission', 'auto-edit', 'test:permission from PowerShell']);
+    assert.equal(task.permissionMode, 'auto-edit');
+    await waitFor(task, 'succeeded');
+    assert.equal((await run(['result', task.taskId])).result.text, 'approved');
+    assert.ok((await run(['tasks'])).tasks.some((item) => item.taskId === task.taskId));
   });
 
   await t.test('restart preserves queued tasks and never replays in-flight work', async () => {
