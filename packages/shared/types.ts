@@ -1,6 +1,6 @@
 // Shared protocol types between daemon, MCP server and UI.
 
-export const APP_VERSION = '0.3.4';
+export const APP_VERSION = '0.4.0';
 
 export type AgentId = 'claude' | 'codex' | 'codebuddy' | 'hermes' | 'pi' | (string & {});
 
@@ -112,6 +112,8 @@ export interface SessionRecord {
   updatedAt: number;
   archived?: boolean;
   sourceNativeConversationId?: string;
+  /** Turns on this session are owned by the task scheduler. */
+  scheduled?: boolean;
   /** Effective model reported by the agent, for display. */
   effectiveModel?: string;
   effectiveEffort?: string;

@@ -1,0 +1,61 @@
+import { z } from 'zod';
+
+const id = z.string().trim().min(1).max(160);
+const target = z.object({ taskId: id }).strict();
+const prompt = z.string().trim().min(1).max(32_768);
+const timeout = z.int().min(100).max(3_600_000).optional();
+const context = z.string().trim().max(16_384).optional();
+const requestId = id.describe('Unique request key. Reuse the exact key and arguments only when retrying this request.');
+const stop = 'Terminal states are succeeded, failed, cancelled, timed_out and interrupted.';
+
+export const taskTools = {
+  aha_list_agents: {
+    description: 'List registered AHA agents available for delegation, allowed workspace roots and the concurrency limit.',
+    schema: z.object({}).strict(),
+  },
+  aha_delegate: {
+    description: 'Queue a focused subtask asynchronously. Supply only needed context and an allowed absolute workspace directory. Supply a source session ID or parent task ID. Tool approvals are handled by the user in AHA Workbench. Returns taskId and sessionId immediately.',
+    schema: z.object({
+      requestId,
+      agentId: id,
+      cwd: z.string().trim().min(1).max(4096),
+      prompt,
+      context,
+      sourceSessionId: id.optional(),
+      parentTaskId: id.optional(),
+      modelId: id.optional(),
+      effort: id.optional(),
+      permissionMode: z.literal('ask').optional(),
+      timeoutMs: timeout,
+    }).strict(),
+  },
+  aha_task_status: {
+    description: `Get a task's lifecycle state and pending approval count. ${stop}`,
+    schema: target,
+  },
+  aha_task_wait: {
+    description: `Wait briefly for completion or a pending user approval. If still active, call again as needed. ${stop}`,
+    schema: target.extend({ waitMs: z.int().min(0).max(20_000).optional() }),
+  },
+  aha_task_result: {
+    description: 'Fetch the bounded final answer or failure details for a terminal task. Follow nextOffset to fetch additional answer text.',
+    schema: target.extend({ offset: z.int().min(0).max(65_536).optional() }),
+  },
+  aha_task_cancel: {
+    description: 'Cancel a queued or active task. Cancellation can take a moment while the child process stops. Repeated requests are safe.',
+    schema: target,
+  },
+  aha_task_continue: {
+    description: 'Queue a follow-up turn in a terminal task’s worker session using a new task ID and request key. Send only the follow-up and necessary new context.',
+    schema: target.extend({ requestId, prompt, context, timeoutMs: timeout }),
+  },
+  aha_task_observe: {
+    description: 'Read a bounded page of activity metadata. Pass nextCursor as after to advance. Use aha_task_result for final text and AHA Workbench for approval details.',
+    schema: target.extend({ after: z.int().min(0).optional(), limit: z.int().min(1).max(24).optional() }),
+  },
+};
+
+export type TaskToolName = keyof typeof taskTools;
+export function isTaskTool(name: string): name is TaskToolName {
+  return Object.hasOwn(taskTools, name);
+}

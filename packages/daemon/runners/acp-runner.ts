@@ -212,7 +212,7 @@ export class AcpRunner implements Runner {
 
   async start(opts: StartOptions): Promise<StartInfo> {
     this.opts = opts;
-    this.child = spawnHidden(this.spec, opts.cwd);
+    this.child = spawnHidden(this.spec, opts.cwd, {}, opts.scheduled);
     const child = this.child;
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
@@ -430,7 +430,7 @@ export class AcpRunner implements Runner {
     fn(optionId);
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
     for (const [, fn] of this.approvals) fn(null);
     this.approvals.clear();
     for (const [, p] of this.pending) {
@@ -439,7 +439,7 @@ export class AcpRunner implements Runner {
     }
     this.pending.clear();
     this.exited = true;
-    killProcessTree(this.child);
+    return killProcessTree(this.child);
   }
 
   private onClosed(code: number | null, extra: string) {

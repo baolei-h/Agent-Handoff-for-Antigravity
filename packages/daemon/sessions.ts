@@ -608,6 +608,7 @@ export class SessionManager {
           effort: resolved.effortValue ?? session.effort,
           effortConfigId: resolved.effortConfigId,
           permissionMode: session.permissionMode,
+          scheduled: session.scheduled,
           resumeId: session.externalSessionId,
         });
         if (this.disposed) throw new Error('Daemon is shutting down');
@@ -657,7 +658,8 @@ export class SessionManager {
         if (this.runners.get(sessionId) === runner) {
           this.runners.delete(sessionId);
         }
-        runner.dispose();
+        const stopped = runner.dispose();
+        if (session.scheduled) await stopped;
         throw e;
       }
     })();
@@ -757,6 +759,7 @@ export class SessionManager {
   async changeModel(sessionId: string, opts: ChangeModelInput): Promise<ChangeModelResult> {
     const session = this.store.getSession(sessionId);
     if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+    if (session.scheduled) throw new HttpError(409, 'Scheduled sessions retain their original model selection');
 
     if (opts.cancelPending) {
       const updated = this.updateSession(sessionId, { pendingModelId: undefined, pendingEffort: undefined })!;
@@ -812,7 +815,7 @@ export class SessionManager {
     return this.getSession(sessionId) ?? updated;
   }
 
-  createSession(input: CreateSessionInput): SessionRecord {
+  createSession(input: CreateSessionInput, scheduledId?: string): SessionRecord {
     const rawCwd = typeof input.cwd === 'string' ? input.cwd.trim() : '';
     if (!rawCwd) throw new HttpError(400, 'cwd is required');
     const cwd = path.resolve(rawCwd);
@@ -849,16 +852,17 @@ export class SessionManager {
 
     const now = Date.now();
     const rec: SessionRecord = {
-      id: randomUUID(),
+      id: scheduledId ?? randomUUID(),
       title,
       cwd,
       agentId,
       modelId,
       ...(effort ? { effort } : {}),
       permissionMode,
-      status: 'starting',
+      status: scheduledId ? 'stopped' : 'starting',
       createdAt: now,
       updatedAt: now,
+      ...(scheduledId ? { scheduled: true } : {}),
       ...(input.sourceNativeConversationId ? { sourceNativeConversationId: input.sourceNativeConversationId } : {}),
     };
 
@@ -868,6 +872,7 @@ export class SessionManager {
     this.cursor += 1;
     this.publish({ cursor: this.cursor, sessionId: rec.id, patch: rec });
 
+    if (scheduledId) return rec;
     if (initialPrompt || attachments.length) {
       void this.sendPrompt(rec.id, initialPrompt, 'auto', attachments.map((image) => image.id)).catch((error) => {
         if (this.disposed || !this.store.getSession(rec.id)) return;
@@ -900,13 +905,13 @@ export class SessionManager {
     );
   }
 
-  private startTurn(sessionId: string, promptText: string, attachments: ImageAttachment[] = []): void {
+  private startTurn(sessionId: string, promptText: string, attachments: ImageAttachment[] = []): Promise<void> {
     this.runningTurns.add(sessionId);
     this.manualCancelSessions.delete(sessionId);
     const turnId = randomUUID();
     this.emitEvent(sessionId, { type: 'turn_start', turnId, text: promptText, ...(attachments.length ? { attachments } : {}) });
 
-    void (async () => {
+    return (async () => {
       try {
         const runner = await this.startRunner(sessionId);
         if (this.disposed || !this.store.getSession(sessionId)) return;
@@ -975,6 +980,23 @@ export class SessionManager {
     })();
   }
 
+  async runScheduledTurn(sessionId: string, prompt: string): Promise<void> {
+    const session = this.store.getSession(sessionId);
+    if (!session?.scheduled) throw new HttpError(404, 'Scheduled session not found');
+    if (this.isTurnActive(sessionId, session)) throw new HttpError(409, 'A turn is already running');
+    await this.startTurn(sessionId, prompt);
+  }
+
+  async stopScheduledTurn(sessionId: string): Promise<void> {
+    this.manualCancelSessions.add(sessionId);
+    const runner = this.runners.get(sessionId);
+    if (runner) {
+      this.runners.delete(sessionId);
+      await runner.dispose();
+    }
+    this.updateSession(sessionId, { status: 'stopped', lastError: undefined });
+  }
+
   private flushNextQueuedPrompt(sessionId: string): void {
     if (this.disposed) return;
     if (this.runningTurns.has(sessionId)) return;
@@ -997,6 +1019,7 @@ export class SessionManager {
   async sendPrompt(sessionId: string, text: string, mode: PromptMode = 'auto', attachmentIds?: unknown): Promise<SendPromptResult> {
     let session = this.store.getSession(sessionId);
     if (!session) throw new HttpError(404, `Session not found: ${sessionId}`);
+    if (session.scheduled) throw new HttpError(409, 'Use aha_task_continue for scheduled sessions');
     const promptText = typeof text === 'string' ? text.trim() : '';
     const attachments = this.attachments.resolve(attachmentIds);
     if (!promptText && !attachments.length) throw new HttpError(400, '请输入消息或添加图片');
@@ -1238,6 +1261,9 @@ export class SessionManager {
   }
 
   deleteSession(sessionId: string): void {
+    if (this.store.getSession(sessionId)?.scheduled && this.runningTurns.has(sessionId)) {
+      throw new HttpError(409, 'Cancel the task before deleting this session');
+    }
     const runner = this.runners.get(sessionId);
     if (runner) {
       this.runners.delete(sessionId);
@@ -1259,16 +1285,17 @@ export class SessionManager {
     this.setAttachmentDraft(sessionId, []);
   }
 
-  disposeAll(): void {
+  async disposeAll(): Promise<void> {
     this.disposed = true;
     if (this.idleTimer) {
       clearInterval(this.idleTimer);
       this.idleTimer = undefined;
     }
+    const stopped: Promise<void>[] = [];
     for (const [id, runner] of this.runners) {
       this.runners.delete(id);
       try {
-        runner.dispose();
+        stopped.push(runner.dispose());
       } catch {
         /* ignore */
       }
@@ -1281,5 +1308,6 @@ export class SessionManager {
     this.lastActivityAt.clear();
     this.pendingCarryoverSummary.clear();
     this.wakePollers();
+    await Promise.allSettled(stopped);
   }
 }

@@ -229,34 +229,54 @@ export function childEnv(extra: Record<string, string | undefined> = {}): NodeJS
   return env;
 }
 
-export function spawnHidden(spec: LaunchSpec, cwd: string, extraEnv: Record<string, string | undefined> = {}): ChildProcess {
+export function spawnHidden(spec: LaunchSpec, cwd: string, extraEnv: Record<string, string | undefined> = {}, ownGroup = false): ChildProcess {
   const opts: SpawnOptions = {
     cwd,
     env: childEnv({ ...(spec.env ?? {}), ...extraEnv }),
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
+    detached: ownGroup && process.platform !== 'win32',
     ...(spec.verbatimArgs && process.platform === 'win32' ? { windowsVerbatimArguments: true } : {}),
   };
   return spawn(spec.command, spec.args, opts);
 }
 
 /** Kill a whole process tree (Windows: taskkill /T /F). */
-export function killProcessTree(child: ChildProcess | undefined | null): void {
-  if (!child || child.pid === undefined || child.exitCode !== null) return;
+const pendingStops = new WeakMap<ChildProcess, Promise<void>>();
+
+export function killProcessTree(child: ChildProcess | undefined | null): Promise<void> {
+  if (!child) return Promise.resolve();
+  const stop = pendingStops.get(child) ?? terminate(child);
+  pendingStops.set(child, stop);
+  return stop;
+}
+
+async function terminate(child: ChildProcess): Promise<void> {
+  const pid = child.pid;
+  if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
   if (process.platform === 'win32') {
-    try {
-      const k = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      k.on('error', () => child.kill());
-    } catch {
-      child.kill();
-    }
+    const killed = await new Promise<boolean>((resolve) => {
+      try {
+        const taskkill = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+        taskkill.once('error', () => resolve(false));
+        taskkill.once('close', (code) => resolve(code === 0));
+      } catch {
+        resolve(false);
+      }
+    });
+    if (!killed && child.exitCode === null && child.signalCode === null) child.kill();
   } else {
     try {
-      process.kill(-child.pid, 'SIGKILL');
+      process.kill(-pid, 'SIGKILL');
     } catch {
       child.kill('SIGKILL');
     }
   }
+  await exited;
 }
 
 export function runOnce(spec: LaunchSpec, cwd: string, timeoutMs = 10000): Promise<{ code: number | null; out: string }> {

@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const daemonPath = fileURLToPath(new URL('../dist/daemon.mjs', import.meta.url));
+const mcpPath = fileURLToPath(new URL('../dist/mcp.mjs', import.meta.url));
+const workerPath = fileURLToPath(new URL('./fixtures/task-worker.mjs', import.meta.url));
+
+test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { timeout: 60_000 }, async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aha-task-'));
+  const data = path.join(root, 'data');
+  const workspace = path.join(root, 'allowed tree');
+  const childWorkspace = path.join(workspace, 'nested');
+  const otherWorkspace = path.join(root, 'second workspace');
+  const thirdWorkspace = path.join(root, 'third workspace');
+  await Promise.all([data, childWorkspace, otherWorkspace, thirdWorkspace].map((dir) => fs.mkdir(dir, { recursive: true })));
+  await fs.writeFile(path.join(data, 'task-settings.json'), JSON.stringify({
+    workspaceRoots: [workspace, otherWorkspace, thirdWorkspace],
+  }));
+  const env = { ...process.env, AHA_DATA_DIR: data, AHA_PORT: '0', AHA_DAEMON_SCRIPT: daemonPath };
+  let processHandle;
+  let mcp;
+  let daemon;
+  let stderr = '';
+  let sequence = 0;
+  const fixture = {
+    id: 'fixture-worker', name: 'Fixture ACP', command: process.execPath,
+    args: [workerPath], env: { AHA_TEST_PRIVATE: 'private fixture setting' }, defaultPermissionMode: 'yolo',
+  };
+
+  async function api(route, body, token = daemon.token) {
+    const res = await fetch(`http://127.0.0.1:${daemon.port}${route}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
+    });
+    return { status: res.status, data: await res.json() };
+  }
+
+  async function start() {
+    stderr = '';
+    processHandle = spawn(process.execPath, [daemonPath], { env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    processHandle.stderr.on('data', (chunk) => { stderr += chunk; });
+    for (let i = 0; i < 150; i++) {
+      if (processHandle.exitCode !== null) throw new Error(stderr);
+      try {
+        const info = JSON.parse(await fs.readFile(path.join(data, 'daemon.json'), 'utf8'));
+        if (info.pid === processHandle.pid) {
+          daemon = info;
+          break;
+        }
+      } catch {
+        // daemon.json is written only after binding the server.
+      }
+      await sleep(50);
+    }
+    assert.equal(daemon?.pid, processHandle.pid, stderr);
+    mcp = new Client({ name: 'aha-task-verifier', version: '1.0.0' });
+    await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [mcpPath], env }));
+  }
+
+  async function stop() {
+    await mcp?.close();
+    mcp = undefined;
+    if (processHandle && processHandle.exitCode === null && processHandle.signalCode === null) {
+      const exited = once(processHandle, 'exit');
+      processHandle.kill('SIGKILL');
+      await exited;
+    }
+    processHandle = undefined;
+  }
+  t.after(async () => {
+    await stop();
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  });
+
+  async function call(name, args = {}, isError = false) {
+    const reply = await mcp.callTool({ name, arguments: args });
+    assert.equal(Boolean(reply.isError), isError, JSON.stringify(reply.content));
+    assert.deepEqual(JSON.parse(reply.content[0].text), reply.structuredContent);
+    return reply.structuredContent;
+  }
+
+  function input(extra = {}) {
+    return {
+      requestId: `fixture-${++sequence}`, sourceSessionId: 'native-fixture-session',
+      agentId: 'fixture-worker', cwd: workspace, prompt: 'test:normal', timeoutMs: 10_000, ...extra,
+    };
+  }
+  const delegate = (extra) => call('aha_delegate', input(extra));
+  const status = (task) => call('aha_task_status', { taskId: task.taskId });
+  const result = (task, offset) => call('aha_task_result', { taskId: task.taskId, ...(offset ? { offset } : {}) });
+  const cancel = (task) => call('aha_task_cancel', { taskId: task.taskId });
+  async function waitFor(task, state) {
+    let current;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      current = await call('aha_task_wait', { taskId: task.taskId, waitMs: 200 });
+      if (current.status === state) return current;
+      await sleep(30);
+    }
+    assert.equal(current?.status, state, JSON.stringify(await result(task)));
+  }
+
+  await start();
+  await t.test('eight model-visible tools and dynamic custom agent registration', async () => {
+    const { tools } = await mcp.listTools();
+    const names = ['aha_list_agents', 'aha_delegate', 'aha_task_continue', 'aha_task_status',
+      'aha_task_wait', 'aha_task_result', 'aha_task_cancel', 'aha_task_observe'];
+    for (const name of names) {
+      const tool = tools.find((entry) => entry.name === name);
+      assert.ok(tool, name);
+      assert.ok(!tool._meta?.ui?.visibility?.includes('app'));
+    }
+    assert.equal((await api('/api/tasks/aha_list_agents', {}, 'wrong-token')).status, 401);
+    const registered = await api('/api/custom-agents', fixture);
+    assert.equal(registered.status, 200, JSON.stringify(registered.data));
+    const catalog = await call('aha_list_agents');
+    assert.equal(catalog.maxConcurrent, 2);
+    assert.equal(catalog.agents.find((agent) => agent.id === 'fixture-worker')?.isCustom, true);
+    assert.ok(!JSON.stringify(catalog).includes('private fixture setting'));
+    assert.match((await call('aha_delegate', input({ cwd: root }), true)).error, /outside/);
+    const junction = path.join(workspace, 'outside-link');
+    await fs.symlink(root, junction, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.match((await call('aha_delegate', input({ cwd: junction }), true)).error, /outside/);
+    assert.match((await call('aha_delegate', input({ permissionMode: 'yolo' }), true)).error, /permissionMode/);
+  });
+
+  await t.test('manual permission, idempotency, result isolation and continuation', async () => {
+    const request = input({ prompt: 'test:permission' });
+    const [first, retried] = await Promise.all([call('aha_delegate', request), call('aha_delegate', request)]);
+    assert.equal(retried.taskId, first.taskId);
+    assert.equal(retried.sessionId, first.sessionId);
+    assert.match((await call('aha_delegate', { ...request, prompt: 'changed' }, true)).error, /requestId/);
+    const pending = await waitFor(first, 'waiting_approval');
+    assert.equal(pending.permissionMode, 'ask');
+    assert.equal(pending.pendingApprovals, 1);
+    const activity = await call('aha_task_observe', { taskId: first.taskId, limit: 1 });
+    assert.equal(activity.events.length, 1);
+    assert.equal(activity.hasMore, true);
+    const more = await call('aha_task_observe', { taskId: first.taskId, after: activity.nextCursor });
+    assert.ok(more.events.some((event) => event.type === 'approval_request'));
+    assert.ok(!JSON.stringify(more).includes('private tool input'));
+    assert.equal((await result(first)).result, null);
+    assert.equal((await api(`/api/sessions/${first.sessionId}/prompt`, { text: 'bypass' })).status, 409);
+    assert.equal((await api(`/api/sessions/${first.sessionId}/approve`, { approvalId: '1001', optionId: 'approve' })).status, 200);
+    await waitFor(first, 'succeeded');
+    assert.equal((await result(first)).result.text, 'approved');
+    const reported = await call('aha_task_status', { taskId: first.taskId, toolSummary: 'Check work status' });
+    assert.equal(reported.status, 'succeeded');
+    const followup = { taskId: first.taskId, requestId: 'followup-fixture', prompt: 'test:normal' };
+    const next = await call('aha_task_continue', followup);
+    assert.notEqual(next.taskId, first.taskId);
+    assert.equal(next.sessionId, first.sessionId);
+    assert.equal(next.continuedFromTaskId, first.taskId);
+    await waitFor(next, 'succeeded');
+    assert.match((await result(next)).result.text, /^fixture answer 2 in /);
+    assert.equal((await call('aha_task_continue', followup)).taskId, next.taskId);
+    assert.equal((await result(first)).result.text, 'approved');
+    const child = await delegate({ sourceSessionId: undefined, parentTaskId: first.taskId, cwd: childWorkspace });
+    assert.equal(child.sourceSessionId, first.sourceSessionId);
+    await waitFor(child, 'succeeded');
+    await call('aha_delegate', input({ parentTaskId: first.taskId, cwd: otherWorkspace }), true);
+  });
+
+  await t.test('failure, missing completion, bounded final answer and timeout', async () => {
+    for (const prompt of ['test:fail', 'test:exit', 'test:limit']) {
+      const task = await delegate({ prompt });
+      await waitFor(task, 'failed');
+      assert.ok((await result(task)).result.error, prompt);
+    }
+    const large = await delegate({ prompt: 'test:large' });
+    await waitFor(large, 'succeeded');
+    const firstPage = (await result(large)).result;
+    assert.equal(firstPage.text.length, 8192);
+    assert.equal(firstPage.truncated, true);
+    assert.equal((await result(large, firstPage.nextOffset)).result.text.length, 8192);
+    const timeout = await delegate({ prompt: 'test:permission', timeoutMs: 1500 });
+    await waitFor(timeout, 'waiting_approval');
+    const expired = await waitFor(timeout, 'timed_out');
+    assert.equal(expired.pendingApprovals, 0);
+    assert.ok(expired.finishedAt >= expired.startedAt);
+    assert.match((await result(timeout)).result.error, /timeout/);
+  });
+
+  await t.test('two concurrent tasks, overlapping directory exclusion and cancellation', async () => {
+    const first = await delegate({ prompt: 'test:permission' });
+    await waitFor(first, 'waiting_approval');
+    const same = await delegate();
+    const nested = await delegate({ cwd: childWorkspace });
+    const other = await delegate({ cwd: otherWorkspace, prompt: 'test:permission' });
+    await waitFor(other, 'waiting_approval');
+    const third = await delegate({ cwd: thirdWorkspace });
+    assert.equal((await status(same)).status, 'queued');
+    assert.equal((await status(nested)).status, 'queued');
+    assert.equal((await status(third)).status, 'queued');
+    assert.equal((await cancel(nested)).status, 'cancelled');
+    assert.equal((await cancel(first)).status, 'cancelling');
+    await waitFor(first, 'cancelled');
+    await waitFor(same, 'succeeded');
+    await waitFor(third, 'succeeded');
+    assert.equal((await status(other)).status, 'waiting_approval');
+    assert.equal((await api(`/api/sessions/${other.sessionId}/cancel`, {})).status, 200);
+    await waitFor(other, 'cancelled');
+    assert.equal((await cancel(other)).status, 'cancelled');
+  });
+
+  await t.test('restart preserves queued tasks and never replays in-flight work', async () => {
+    const completed = await delegate();
+    await waitFor(completed, 'succeeded');
+    const previousText = (await result(completed)).result.text;
+    const request = input({ prompt: 'test:permission' });
+    const active = await call('aha_delegate', request);
+    await waitFor(active, 'waiting_approval');
+    const queued = await delegate();
+    assert.equal((await status(queued)).status, 'queued');
+    await stop();
+    await fs.writeFile(path.join(data, 'task-settings.json'), JSON.stringify({ workspaceRoots: [workspace], maxConcurrent: 1 }));
+    await start();
+    assert.equal((await call('aha_list_agents')).maxConcurrent, 1);
+    assert.equal((await status(active)).status, 'interrupted');
+    assert.equal((await call('aha_delegate', request)).taskId, active.taskId);
+    await waitFor(queued, 'succeeded');
+    assert.match((await result(queued)).result.text, /^fixture answer 1 in /);
+    const resumed = await call('aha_task_continue', {
+      taskId: completed.taskId, requestId: 'after-restart-followup', prompt: 'test:normal',
+    });
+    assert.equal(resumed.sessionId, completed.sessionId);
+    await waitFor(resumed, 'succeeded');
+    assert.equal((await result(resumed)).result.text, previousText, 'session/load restored the original ACP session ID');
+    assert.equal((await api('/api/custom-agents', { ...fixture, enabled: false })).status, 200);
+    assert.ok(!(await call('aha_list_agents')).agents.some((agent) => agent.id === fixture.id));
+    assert.match((await call('aha_delegate', input(), true)).error, /disabled/);
+  });
+});

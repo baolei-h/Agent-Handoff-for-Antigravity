@@ -8,6 +8,7 @@ export interface StartOptions {
   rawModelId?: string;
   effortConfigId?: string;
   permissionMode: PermissionMode;
+  scheduled?: boolean;
   /** External session id to resume (ACP session/load, claude --resume). */
   resumeId?: string;
 }
@@ -55,7 +56,7 @@ export interface Runner {
   setModel(opts: SetModelOptions): Promise<SetModelResult>;
   cancel(): Promise<void>;
   resolveApproval(id: string, optionId: string | null): void;
-  dispose(): void;
+  dispose(): Promise<void>;
   readonly alive: boolean;
 }
 

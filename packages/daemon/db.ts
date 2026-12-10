@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { dbPath } from './paths.ts';
 import type { SessionRecord, StoredEvent, StreamEvent } from '../shared/types.ts';
+import type { TaskRecord } from './task-types.ts';
 
 export class Store {
   private db: DatabaseSync;
@@ -27,6 +28,15 @@ export class Store {
         k TEXT PRIMARY KEY,
         v TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS scheduled_tasks (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL UNIQUE,
+        session_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS scheduled_tasks_status ON scheduled_tasks(status);
+      CREATE INDEX IF NOT EXISTS scheduled_tasks_session ON scheduled_tasks(session_id, status);
     `);
   }
 
@@ -82,6 +92,71 @@ export class Store {
       .prepare('SELECT seq, ts, json FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC')
       .all(sessionId, after) as { seq: number; ts: number; json: string }[];
     return rows.map((r) => ({ seq: r.seq, ts: r.ts, event: JSON.parse(r.json) as StreamEvent }));
+  }
+
+  lastEventSeq(sessionId: string): number {
+    return this.lastRow(sessionId)?.seq ?? 0;
+  }
+
+  listTaskActivity(sessionId: string, after: number, through: number, limit: number): StoredEvent[] {
+    const rows = this.db.prepare(`
+      SELECT seq, ts, json FROM events
+      WHERE session_id = ? AND seq > ? AND seq <= ?
+        AND type IN ('status', 'tool_start', 'tool_update', 'approval_request', 'approval_resolved', 'turn_done', 'error')
+      ORDER BY seq LIMIT ?
+    `).all(sessionId, after, through, limit) as { seq: number; ts: number; json: string }[];
+    return rows.map((row) => ({ seq: row.seq, ts: row.ts, event: JSON.parse(row.json) as StreamEvent }));
+  }
+
+  saveTask(task: TaskRecord): void {
+    this.db.prepare(`
+      INSERT INTO scheduled_tasks (id, request_id, session_id, status, json) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET status = excluded.status, json = excluded.json
+    `).run(task.taskId, task.requestId, task.sessionId, task.status, JSON.stringify(task));
+  }
+
+  getTask(id: string): TaskRecord | undefined {
+    const row = this.db.prepare('SELECT json FROM scheduled_tasks WHERE id = ?').get(id) as { json: string } | undefined;
+    return row && JSON.parse(row.json) as TaskRecord;
+  }
+
+  findTaskByRequest(requestId: string): TaskRecord | undefined {
+    const row = this.db.prepare('SELECT json FROM scheduled_tasks WHERE request_id = ?').get(requestId) as { json: string } | undefined;
+    return row && JSON.parse(row.json) as TaskRecord;
+  }
+
+  pendingTasks(sessionId?: string): TaskRecord[] {
+    const sql = "SELECT json FROM scheduled_tasks WHERE status IN ('queued', 'running', 'waiting_approval', 'cancelling')";
+    const rows = (sessionId
+      ? this.db.prepare(`${sql} AND session_id = ? ORDER BY rowid`).all(sessionId)
+      : this.db.prepare(`${sql} ORDER BY rowid`).all()) as { json: string }[];
+    return rows.map(({ json }) => JSON.parse(json) as TaskRecord);
+  }
+
+  claimScheduler(): void {
+    // Simultaneous MCP clients can both start a daemon before daemon.json exists.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const owner = this.getKv<number>('scheduler_pid', 0);
+      if (owner > 0) {
+        let alive = true;
+        try {
+          process.kill(owner, 0);
+        } catch (error) {
+          alive = (error as NodeJS.ErrnoException).code !== 'ESRCH';
+        }
+        if (alive) throw new Error('AHA data directory already has an active task scheduler');
+      }
+      this.setKv('scheduler_pid', process.pid);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  releaseScheduler(): void {
+    this.db.prepare('DELETE FROM kv WHERE k = ? AND v = ?').run('scheduler_pid', String(process.pid));
   }
 
   // ---- kv ----

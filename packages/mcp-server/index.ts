@@ -13,6 +13,8 @@ import {
 import { daemonInfoPath, readJson } from '../daemon/paths.ts';
 import type { DaemonInfo } from '../daemon/server.ts';
 import { APP_VERSION } from '../shared/types.ts';
+import { isTaskTool, taskTools } from '../shared/task-tools.ts';
+import { z } from 'zod';
 
 const VERSION = APP_VERSION;
 const WORKBENCH_URI = 'ui://aha/workbench.html';
@@ -185,8 +187,8 @@ server.setRequestHandler(ListResourcesRequestSchema, async () => {
         description: 'Compact Antigravity native conversation handoff side pane.',
         mimeType: MCP_APP_MIME,
         _meta: resourceMeta(port),
-      },
-    ],
+    },
+  ],
   };
 });
 
@@ -293,12 +295,32 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         ui: { visibility: ['app'] },
       },
     },
+    ...Object.entries(taskTools).map(([name, { description, schema }]) => ({
+      name,
+      description,
+      inputSchema: { ...z.toJSONSchema(schema), type: 'object' as const },
+    })),
   ],
 }));
 
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const name = req.params.name;
   const args = (req.params.arguments ?? {}) as Record<string, unknown>;
+
+  if (isTaskTool(name)) {
+    // Antigravity sometimes includes its display summary inside lazy tool arguments.
+    const { toolSummary: _displaySummary, ...taskArgs } = args;
+    const reply = await daemonFetch('POST', `/api/tasks/${name}`, taskArgs);
+    const needsRestart = reply.status === 404 && reply.daemon.version !== VERSION;
+    const data = needsRestart
+      ? { error: `AHA daemon v${reply.daemon.version} does not support task scheduling. Restart it with v${VERSION}.` }
+      : reply.data as Record<string, unknown>;
+    return {
+      content: [{ type: 'text', text: JSON.stringify(data) }],
+      structuredContent: data,
+      ...(reply.ok ? {} : { isError: true }),
+    };
+  }
 
   if (name === 'open_workbench' || name === 'open_handoff_pane') {
     const { data } = await daemonFetch('GET', '/api/bootstrap');

@@ -1,0 +1,392 @@
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { z } from 'zod';
+import { taskTools, type TaskToolName } from '../shared/task-tools.ts';
+import type { StreamEvent } from '../shared/types.ts';
+import type { Store } from './db.ts';
+import type { Discovery } from './discovery.ts';
+import { dataDir } from './paths.ts';
+import { HttpError, type SessionManager } from './sessions.ts';
+import type { TaskRecord, TaskResult, TaskStatus, TaskSummary } from './task-types.ts';
+
+const DEFAULT_TIMEOUT_MS = 300_000;
+const RESULT_LIMIT = 65_536;
+const RESULT_PAGE = 8192;
+const MAX_PENDING = 128;
+
+interface ActiveTask {
+  task: TaskRecord;
+  approvals: Set<string>;
+  result: TaskResult;
+  stop?: { status: TaskStatus; message: string; processStopped: Promise<void> };
+  done?: Promise<void>;
+}
+
+function contains(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+}
+
+function directory(dir: string): string {
+  if (path.isAbsolute(dir)) {
+    try {
+      const resolved = fs.realpathSync.native(dir);
+      if (fs.statSync(resolved).isDirectory()) return resolved;
+    } catch {
+      // Report the admission error without returning filesystem internals.
+    }
+  }
+  throw new HttpError(400, 'An existing absolute workspace directory is required');
+}
+
+function readSettings(): { maxConcurrent: number; workspaceRoots: string[]; settingsError?: string } {
+  try {
+    const file = path.join(dataDir(), 'task-settings.json');
+    if (!fs.existsSync(file)) return { maxConcurrent: 2, workspaceRoots: [] };
+    const { maxConcurrent = 2, workspaceRoots = [] } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 16 ||
+      !Array.isArray(workspaceRoots) || !workspaceRoots.every((root) => typeof root === 'string')) {
+      throw new Error('Invalid settings');
+    }
+    return { maxConcurrent, workspaceRoots: [...new Set<string>(workspaceRoots.map(directory))] };
+  } catch {
+    return { maxConcurrent: 2, workspaceRoots: [], settingsError: 'Check task-settings.json and restart the AHA daemon' };
+  }
+}
+
+function fingerprint(operation: string, input: unknown): string {
+  return createHash('sha256').update(JSON.stringify([operation, input])).digest('hex');
+}
+
+function scopedPrompt(prompt: string, cwd: string, context?: string): string {
+  return [
+    `Delegated task. Work only within this approved workspace: ${cwd}.`,
+    'Keep file and command access inside that workspace. Ask the user through your permission protocol when required. Return a concise final answer.',
+    '',
+    prompt,
+    ...(context ? ['', 'Task context supplied by the caller:', context] : []),
+  ].join('\n');
+}
+
+function boundedError(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 1500);
+}
+
+type DelegateInput = z.infer<typeof taskTools.aha_delegate.schema>;
+type ContinueInput = z.infer<typeof taskTools.aha_task_continue.schema>;
+
+export class TaskScheduler {
+  private readonly settings = readSettings();
+  private readonly active = new Map<string, ActiveTask>();
+  private readonly waiters = new Map<string, Set<() => void>>();
+  private readonly unsubscribe: () => void;
+  private closed = false;
+
+  constructor(private readonly store: Store, private readonly sessions: SessionManager, private readonly discovery: Discovery) {
+    for (const task of store.pendingTasks()) {
+      if (task.status !== 'queued') {
+        task.throughSeq = store.lastEventSeq(task.sessionId);
+        this.finish(task, 'interrupted', {
+          text: '', truncated: false, error: 'The daemon stopped during execution. Check workspace changes before retrying.',
+        });
+      }
+    }
+    this.unsubscribe = sessions.subscribe((message) => {
+      if ('sessionId' in message && message.event) {
+        const active = this.active.get(message.sessionId);
+        if (active) this.onEvent(active, message.seq, message.event);
+      }
+    });
+  }
+
+  start(): void {
+    this.drain();
+  }
+
+  async call(name: TaskToolName, input: unknown, signal?: AbortSignal): Promise<unknown> {
+    if (this.closed) throw new HttpError(503, 'The task scheduler is stopping');
+    switch (name) {
+      case 'aha_list_agents': {
+        this.parse(name, input);
+        const agents = (await this.discovery.list()).filter((agent) => agent.installed)
+          .map(({ id, name: title, protocol, defaultModelId, isCustom }) => ({
+            id, name: title, protocol, defaultModelId, isCustom: Boolean(isCustom),
+          }));
+        return { agents, ...this.settings };
+      }
+      case 'aha_delegate':
+        return this.delegate(this.parse(name, input));
+      case 'aha_task_continue':
+        return this.continueTask(this.parse(name, input));
+      case 'aha_task_wait': {
+        const args = this.parse(name, input);
+        return this.wait(args.taskId, args.waitMs ?? 10_000, signal);
+      }
+      case 'aha_task_result': {
+        const args = this.parse(name, input);
+        return this.result(this.get(args.taskId), args.offset ?? 0);
+      }
+      case 'aha_task_observe': {
+        const args = this.parse(name, input);
+        return this.observe(this.get(args.taskId), args.after ?? 0, args.limit ?? 12);
+      }
+      case 'aha_task_cancel':
+        return this.cancel(this.get(this.parse(name, input).taskId));
+      case 'aha_task_status':
+        return this.get(this.parse(name, input).taskId).summary;
+    }
+  }
+
+  private parse<Name extends TaskToolName>(name: Name, input: unknown): z.output<(typeof taskTools)[Name]['schema']> {
+    const result = taskTools[name].schema.safeParse(input);
+    if (!result.success) {
+      throw new HttpError(400, result.error.issues.map((issue) => `${issue.path.join('.') || 'arguments'}: ${issue.message}`).join('; '));
+    }
+    return result.data as z.output<(typeof taskTools)[Name]['schema']>;
+  }
+
+  private get(taskId: string): TaskRecord {
+    const task = this.store.getTask(taskId);
+    if (!task) throw new HttpError(404, 'Task not found');
+    return task;
+  }
+
+  private authorizeWorkspace(input: string): string {
+    const cwd = directory(input);
+    if (!this.settings.workspaceRoots.some((root) => contains(root, cwd))) {
+      throw new HttpError(403, 'Workspace is outside the roots in task-settings.json');
+    }
+    return cwd;
+  }
+
+  private retry(requestId: string, hash: string): TaskSummary | undefined {
+    const previous = this.store.findTaskByRequest(requestId);
+    if (previous && previous.fingerprint !== hash) throw new HttpError(409, 'requestId is already used for different arguments');
+    return previous?.summary;
+  }
+
+  private delegate(input: DelegateInput): TaskSummary {
+    const hash = fingerprint('delegate', input);
+    const previous = this.retry(input.requestId, hash);
+    if (previous) return previous;
+    const parent = input.parentTaskId ? this.get(input.parentTaskId) : undefined;
+    const sourceSessionId = parent?.summary.sourceSessionId ?? input.sourceSessionId;
+    if (!sourceSessionId) throw new HttpError(400, 'sourceSessionId or parentTaskId is required');
+    if (parent && input.sourceSessionId && input.sourceSessionId !== sourceSessionId) {
+      throw new HttpError(409, 'sourceSessionId differs from the parent task source');
+    }
+    const cwd = this.authorizeWorkspace(input.cwd);
+    if (parent && !contains(parent.summary.cwd, cwd)) throw new HttpError(403, 'The child workspace must be within the parent task workspace');
+    if (!this.discovery.spec(input.agentId)) throw new HttpError(400, 'Agent is disabled, unknown or unavailable');
+    return this.enqueue(input, hash, {
+      sessionId: randomUUID(), sourceSessionId, cwd, agentId: input.agentId,
+      parentTaskId: parent?.taskId, modelId: input.modelId ?? 'default', effort: input.effort,
+    });
+  }
+
+  private continueTask(input: ContinueInput): TaskSummary {
+    const hash = fingerprint('continue', input);
+    const previous = this.retry(input.requestId, hash);
+    if (previous) return previous;
+    const task = this.get(input.taskId);
+    if (!task.result || this.store.pendingTasks(task.sessionId).length) {
+      throw new HttpError(409, 'Wait for the session’s current task to finish before continuing');
+    }
+    if (!this.sessions.getSession(task.sessionId)) throw new HttpError(409, 'The worker session no longer exists');
+    const { sessionId, sourceSessionId, parentTaskId, agentId, cwd, modelId, effort, timeoutMs } = task.summary;
+    if (this.authorizeWorkspace(cwd) !== cwd) throw new HttpError(403, 'The workspace path has changed');
+    return this.enqueue({ ...input, timeoutMs: input.timeoutMs ?? timeoutMs }, hash, {
+      sessionId, sourceSessionId, parentTaskId, agentId, cwd, modelId, effort, continuedFromTaskId: task.taskId,
+    });
+  }
+
+  private enqueue(input: DelegateInput | ContinueInput, hash: string, session: Pick<TaskSummary,
+    'sessionId' | 'sourceSessionId' | 'parentTaskId' | 'continuedFromTaskId' | 'agentId' | 'cwd' | 'modelId' | 'effort'
+  >): TaskSummary {
+    if (this.store.pendingTasks().length >= MAX_PENDING) throw new HttpError(429, 'The task queue is full');
+    const summary: TaskSummary = {
+      ...session, taskId: randomUUID(), status: 'queued', permissionMode: 'ask',
+      timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS, createdAt: Date.now(), pendingApprovals: 0,
+    };
+    this.store.saveTask({
+      taskId: summary.taskId, sessionId: summary.sessionId, requestId: input.requestId, fingerprint: hash,
+      status: 'queued', summary, prompt: scopedPrompt(input.prompt, session.cwd, input.context),
+    });
+    queueMicrotask(() => this.drain());
+    return summary;
+  }
+
+  private drain(): void {
+    if (this.closed || this.active.size >= this.settings.maxConcurrent) return;
+    const blocked: string[] = [];
+    for (const task of this.store.pendingTasks()) {
+      if (this.active.size >= this.settings.maxConcurrent) break;
+      if (task.status !== 'queued') continue;
+      const cwd = task.summary.cwd;
+      const occupied = [...this.active.values()].map(({ task: current }) => current.summary.cwd);
+      if ([...occupied, ...blocked].some((dir) => contains(dir, cwd) || contains(cwd, dir))) {
+        blocked.push(cwd);
+        continue;
+      }
+      const active: ActiveTask = { task, approvals: new Set(), result: { text: '', truncated: false } };
+      this.active.set(task.sessionId, active);
+      active.done = this.execute(active).finally(() => {
+        this.active.delete(task.sessionId);
+        this.drain();
+      });
+      void active.done.catch((error) => process.stderr.write(`[aha-task] ${boundedError(error)}\n`));
+    }
+  }
+
+  private async execute(active: ActiveTask): Promise<void> {
+    const { task, result } = active;
+    const { sessionId, cwd, agentId, modelId, effort, sourceSessionId, timeoutMs } = task.summary;
+    task.fromSeq = this.store.lastEventSeq(sessionId);
+    task.summary.startedAt = Date.now();
+    this.update(task, 'running');
+    const timer = setTimeout(() => this.stop(active, 'timed_out', 'Task execution exceeded its timeout'), timeoutMs);
+    try {
+      if (this.authorizeWorkspace(cwd) !== cwd) throw new HttpError(403, 'The workspace path has changed');
+      if (!this.discovery.spec(agentId)) throw new HttpError(400, 'Agent is disabled, unknown or unavailable');
+      if (!this.sessions.getSession(sessionId)) {
+        if (task.summary.continuedFromTaskId) throw new HttpError(409, 'The worker session no longer exists');
+        this.sessions.createSession({
+          cwd, agentId, modelId, effort, permissionMode: 'ask', sourceNativeConversationId: sourceSessionId,
+          title: `Task · ${agentId} · ${task.taskId.slice(0, 8)}`,
+        }, sessionId);
+      }
+      await this.sessions.runScheduledTurn(sessionId, task.prompt!);
+    } catch (error) {
+      result.error ??= boundedError(error);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (active.stop) {
+      await active.stop.processStopped;
+      this.finish(task, active.stop.status, { ...result, error: active.stop.message });
+      return;
+    }
+    const reason = result.stopReason;
+    if (reason === 'cancelled' || reason === 'canceled') {
+      this.finish(task, 'cancelled', result);
+    } else if (!result.error && (reason === 'end_turn' || reason === 'success')) {
+      this.finish(task, 'succeeded', result);
+    } else {
+      result.error ??= reason ? `Agent stopped with reason: ${reason}` : 'Agent did not report successful turn completion';
+      this.finish(task, 'failed', result);
+    }
+  }
+
+  private onEvent(active: ActiveTask, seq: number, event: StreamEvent): void {
+    const { task, result, approvals } = active;
+    task.throughSeq = seq;
+    if (event.type === 'text_delta') {
+      const remaining = RESULT_LIMIT - result.text.length;
+      result.text += event.text.slice(0, remaining);
+      result.truncated ||= event.text.length > remaining;
+    } else if (event.type === 'error') {
+      result.error ??= boundedError(event.message) || 'Agent reported an error';
+    } else if (event.type === 'turn_done') {
+      result.stopReason = event.stopReason?.slice(0, 160);
+    } else if (event.type === 'approval_request' || event.type === 'approval_resolved') {
+      if (event.type === 'approval_request') approvals.add(event.id);
+      else approvals.delete(event.id);
+      task.summary.pendingApprovals = approvals.size;
+      if (!active.stop) this.update(task, approvals.size ? 'waiting_approval' : 'running');
+    }
+  }
+
+  private update(task: TaskRecord, status: TaskStatus): void {
+    task.status = status;
+    task.summary.status = status;
+    this.store.saveTask(task);
+    for (const done of this.waiters.get(task.taskId) ?? []) done();
+  }
+
+  private finish(task: TaskRecord, status: TaskStatus, result: TaskResult): void {
+    task.throughSeq ??= task.fromSeq === undefined ? undefined : this.store.lastEventSeq(task.sessionId);
+    task.result = result;
+    task.prompt = undefined;
+    task.summary.finishedAt = Date.now();
+    task.summary.pendingApprovals = 0;
+    this.update(task, status);
+  }
+
+  private stop(active: ActiveTask, status: TaskStatus, message: string): void {
+    if (active.stop) return;
+    const processStopped = this.sessions.stopScheduledTurn(active.task.sessionId);
+    active.stop = { status, message, processStopped };
+    this.update(active.task, 'cancelling');
+  }
+
+  private cancel(task: TaskRecord): TaskSummary {
+    const active = this.active.get(task.sessionId);
+    if (task.status === 'queued') {
+      this.finish(task, 'cancelled', { text: '', truncated: false, error: 'Cancelled before starting' });
+      this.drain();
+    } else if (active?.task.taskId === task.taskId && !task.result) {
+      this.stop(active, 'cancelled', 'Cancelled by the caller');
+      return active.task.summary;
+    }
+    return task.summary;
+  }
+
+  cancelSession(sessionId: string): void {
+    for (const task of this.store.pendingTasks(sessionId)) this.cancel(task);
+  }
+
+  private async wait(taskId: string, ms: number, signal?: AbortSignal): Promise<TaskSummary> {
+    const task = this.get(taskId);
+    if (task.result || task.status === 'waiting_approval' || !ms || signal?.aborted) return task.summary;
+    const waiters = this.waiters.get(taskId) ?? new Set<() => void>();
+    this.waiters.set(taskId, waiters);
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        const latest = this.get(taskId);
+        if (latest.result || latest.status === 'waiting_approval') release();
+      };
+      const release = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', release);
+        waiters.delete(done);
+        if (!waiters.size) this.waiters.delete(taskId);
+        resolve();
+      };
+      const timer = setTimeout(release, ms);
+      signal?.addEventListener('abort', release, { once: true });
+      waiters.add(done);
+    });
+    return this.get(taskId).summary;
+  }
+
+  private result(task: TaskRecord, offset: number): unknown {
+    if (!task.result) return { task: task.summary, result: null };
+    const { text, ...details } = task.result;
+    const page = text.slice(offset, offset + RESULT_PAGE);
+    const end = offset + page.length;
+    return { task: task.summary, result: { ...details, text: page, nextOffset: end < text.length ? end : null } };
+  }
+
+  private observe(task: TaskRecord, after: number, limit: number): unknown {
+    const through = this.active.get(task.sessionId)?.task.taskId === task.taskId
+      ? this.active.get(task.sessionId)?.task.throughSeq
+      : task.throughSeq;
+    const rows = task.fromSeq !== undefined && through !== undefined
+      ? this.store.listTaskActivity(task.sessionId, Math.max(task.fromSeq, after), through, limit + 1)
+      : [];
+    const events = rows.slice(0, limit).map(({ seq, ts, event }) => ({
+      seq, ts, type: event.type,
+      ...(event.type === 'status' ? { status: event.status } : {}),
+    }));
+    return { task: task.summary, events, nextCursor: events.at(-1)?.seq ?? after, hasMore: rows.length > limit };
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    for (const active of this.active.values()) this.stop(active, 'interrupted', 'Daemon shut down during execution');
+    await Promise.allSettled([...this.active.values()].map(({ done }) => done));
+    this.unsubscribe();
+  }
+}

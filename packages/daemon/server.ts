@@ -11,6 +11,8 @@ import { HttpError, type SessionManager } from './sessions.ts';
 import type { Updater } from './updater.ts';
 import { browseDir, gitDiff, gitStatus, listDir, makeDir, readFileContent } from './workspace.ts';
 import { APP_VERSION } from '../shared/types.ts';
+import { isTaskTool } from '../shared/task-tools.ts';
+import type { TaskScheduler } from './task-scheduler.ts';
 
 export const DAEMON_VERSION = APP_VERSION;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -82,9 +84,10 @@ export async function startDaemonServer(deps: {
   discovery: Discovery;
   sessions: SessionManager;
   updater: Updater;
+  tasks: TaskScheduler;
   port?: number;
 }): Promise<DaemonServerHandle> {
-  const { store, discovery, sessions, updater } = deps;
+  const { store, discovery, sessions, updater, tasks } = deps;
   const token = crypto.randomBytes(32).toString('hex');
   const desiredPort = deps.port ?? (process.env.AHA_PORT ? Number(process.env.AHA_PORT) : 0);
 
@@ -108,6 +111,15 @@ export async function startDaemonServer(deps: {
       const provided = bearerTokenFromHeader(req.headers.authorization);
       if (!provided || !timingSafeMatch(provided, token)) {
         sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+
+      const tool = pathname.match(/^\/api\/tasks\/([a-z_]+)$/)?.[1];
+      if (method === 'POST' && tool && isTaskTool(tool)) {
+        const disconnect = new AbortController();
+        res.once('close', () => disconnect.abort());
+        const result = await tasks.call(tool, await readJsonBody(req), disconnect.signal);
+        if (!disconnect.signal.aborted) sendJson(res, 200, result);
         return;
       }
 
@@ -353,7 +365,8 @@ export async function startDaemonServer(deps: {
       const sessCancelMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/cancel$/);
       if (method === 'POST' && sessCancelMatch) {
         const id = decodeSegment(sessCancelMatch[1]);
-        await sessions.cancel(id);
+        if (sessions.getSession(id)?.scheduled) tasks.cancelSession(id);
+        else await sessions.cancel(id);
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -613,12 +626,14 @@ export async function startDaemonServer(deps: {
       }
     }
     unsubscribers.clear();
-    sessions.disposeAll();
+    await tasks.close();
+    await sessions.disposeAll();
     await new Promise<void>((resolve) => {
       wss.close(() => {
         server.close(() => resolve());
       });
     });
+    store.releaseScheduler();
     store.close();
     try {
       const current = readJson<DaemonInfo | null>(daemonInfoPath(), null);

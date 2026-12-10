@@ -110,7 +110,7 @@ export class ClaudeRunner implements Runner {
 
     const args = this.buildArgs(this.opts, this.sessionId, !!opts.resumeId);
     this.exited = false;
-    this.child = spawnHidden({ ...this.spec, args }, opts.cwd);
+    this.child = spawnHidden({ ...this.spec, args }, opts.cwd, {}, opts.scheduled);
     this.attachChild(this.child);
     this.hooks.onExternalSessionId?.(this.sessionId);
 
@@ -294,7 +294,7 @@ export class ClaudeRunner implements Runner {
     fn(optionId);
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
     for (const [, fn] of this.approvals) fn(null);
     this.approvals.clear();
     for (const [, p] of this.pendingControl) {
@@ -305,7 +305,7 @@ export class ClaudeRunner implements Runner {
     this.exited = true;
     if (this.turn) this.turn.resolve();
     this.turn = undefined;
-    killProcessTree(this.child);
+    return killProcessTree(this.child);
   }
 
   private onClosed(code: number | null, extra: string) {

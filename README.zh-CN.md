@@ -2,9 +2,40 @@
 
 [English](./README.md) | **简体中文**
 
-> **版本**：`v0.3.4` · **仓库地址**：[https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
+> **版本**：`v0.4.0` · **仓库地址**：[https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
 
 AHA 是一个运行在 **Antigravity** 里的多 Agent 工作台插件。你可以在 Antigravity 内同时运行多个本地编码 Agent CLI（内置 5 个 + 任意自定义 ACP Agent），当 Antigravity 额度用尽、或想换个 Agent 再看一眼时，一键把**原生 Antigravity 对话**（自动生成本地摘要、涉及文件、`git status`）接力给其他 CLI 继续干活。
+
+## v0.4.0 原生子 Agent 调度
+
+Antigravity 主智能体可通过 MCP 异步派发任务给已安装、启用的 AHA Agent，包括在工作台中注册的自定义 stdio ACP Agent。子任务使用本机已有的登录状态，模型默认跟随 Agent / Magpie 设置。工作台和原生接力面板继续可用。
+
+在 `%USERPROFILE%\.gemini\aha-data`（或 `AHA_DATA_DIR`）内创建 `task-settings.json`，填写允许派发任务的工作区，再重启 v0.4.0 守护进程。升级后重开 Antigravity 或重新加载 MCP 服务器以发现工具。允许目录默认空置，并发上限默认 2，可设为 1–16。
+
+```json
+{
+  "workspaceRoots": ["C:/Projects/Example"],
+  "maxConcurrent": 2
+}
+```
+
+在原生对话里告诉 Antigravity 要委派的具体工作和已授权目录，例如「用 AHA 把这个模块的只读分析派给 CodeBuddy，等待完成并收集结论」。主智能体可以先列出可用 Agent，再提交只包含必要上下文的子任务。调用时提供来源会话标识，嵌套派发也可以使用父任务 ID。
+
+| MCP 工具 | 用法 |
+| --- | --- |
+| `aha_list_agents` | 查看可调度 Agent、允许目录和并发上限 |
+| `aha_delegate` | 提供 `requestId`、`agentId`、绝对路径 `cwd`、`prompt`，以及 `sourceSessionId` 或 `parentTaskId`。可选传入少量 `context`、模型、思考强度和超时时间。 |
+| `aha_task_status` / `aha_task_wait` | 查询任务状态，或等到待审批、终态或本次等待到期。单次最多等 20 秒。 |
+| `aha_task_observe` | 分页查看有限的活动信息。将 `nextCursor` 作为下一次请求的 `after`。 |
+| `aha_task_result` | 获取终态的回复、停止原因和错误信息。用 `nextOffset` 继续读取。 |
+| `aha_task_cancel` | 取消排队或正在执行的任务。若进程正在退出，可等待取消终态。 |
+| `aha_task_continue` | 用原任务 ID、新 `requestId` 和后续 `prompt` 在同一工作会话发起新任务。续接沿用 Runner 的原生会话恢复和工作台唤醒机制。 |
+
+网络重试使用同一个 `requestId` 和相同参数。经过真实路径解析后，相同或互相包含的工作目录会串行执行。默认超时五分钟，从取得执行槽开始计时。守护进程重启后继续处理排队任务，执行结果未知的任务标记为 `interrupted`，由调用方检查工作区再决定是否重试。
+
+主对话历史只在调用方显式摘录进提示或 `context` 时传入。子 Agent 采用 `ask`，它发出的权限请求在工作台处理。Antigravity 对调用 MCP 工具本身有独立的许可设置。目录白名单和互斥适用于 AHA 调度范围。子进程以本机账户运行，文件系统和网络的强制隔离依赖 Agent 自带沙箱或操作系统，因此应只注册可信的 ACP 可执行文件。
+
+构建后可运行 `npm run verify:tasks`，用测试 ACP Agent 验证调度、审批、幂等、失败、超时、并发和守护进程重启。
 
 ## v0.3.4 更新
 

@@ -1,0 +1,55 @@
+import { randomUUID } from 'node:crypto';
+import { createInterface } from 'node:readline';
+
+const input = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+let sessionId;
+let permission;
+let prompts = 0;
+
+function update(sessionUpdate, fields) {
+  send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } });
+}
+
+function answer(id, text, stopReason = 'end_turn') {
+  update('agent_thought_chunk', { content: { type: 'text', text: 'private intermediate thought' } });
+  update('agent_message_chunk', { content: { type: 'text', text } });
+  send({ id, result: { stopReason } });
+}
+
+input.on('line', (line) => {
+  const { id, method, params, result } = JSON.parse(line);
+  switch (method) {
+    case 'initialize':
+      return send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+    case 'session/new':
+      sessionId = randomUUID();
+      return send({ id, result: { sessionId } });
+    case 'session/load':
+      sessionId = params.sessionId;
+      return send({ id, result: {} });
+    case 'session/prompt': {
+      prompts += 1;
+      const text = params.prompt[0].text;
+      if (text.includes('test:fail')) return send({ id, error: { code: -32000, message: 'fixture prompt failure' } });
+      if (text.includes('test:limit')) return answer(id, 'partial output', 'max_tokens');
+      if (text.includes('test:large')) return answer(id, 'Z'.repeat(70_000));
+      if (text.includes('test:exit')) return process.exit(0);
+      if (text.includes('test:permission')) {
+        permission = id;
+        return send({ id: 1001, method: 'session/request_permission', params: {
+          sessionId, toolCall: { title: 'Fixture edit', kind: 'edit', rawInput: 'private tool input' },
+          options: [{ optionId: 'approve', kind: 'allow_once', name: 'Allow once' }],
+        } });
+      }
+      return answer(id, `fixture answer ${prompts} in ${sessionId}`);
+    }
+    default:
+      if (id === 1001 && permission !== undefined) {
+        const prompt = permission;
+        permission = undefined;
+        return answer(prompt, result?.outcome?.optionId === 'approve' ? 'approved' : 'denied');
+      }
+  }
+});
+input.on('close', () => process.exit(0));

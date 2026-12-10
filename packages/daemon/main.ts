@@ -3,6 +3,7 @@ import { Discovery } from './discovery.ts';
 import { daemonInfoPath, readJson } from './paths.ts';
 import { DAEMON_VERSION, startDaemonServer, type DaemonInfo } from './server.ts';
 import { SessionManager } from './sessions.ts';
+import { TaskScheduler } from './task-scheduler.ts';
 import { Updater } from './updater.ts';
 import { ensureWinHidePreload } from './win-proc.ts';
 
@@ -32,14 +33,17 @@ async function main(): Promise<void> {
   ensureWinHidePreload();
 
   const store = new Store();
+  store.claimScheduler();
   const discovery = new Discovery(store);
   const sessions = new SessionManager(store, discovery);
+  const tasks = new TaskScheduler(store, sessions, discovery);
   let onRequestRestart: (() => void) | undefined;
   const updater = new Updater(store, DAEMON_VERSION, {
     onStatusChange: (update) => sessions.broadcastUpdateStatus(update),
     onRequestRestart: () => onRequestRestart?.(),
   });
-  const handle = await startDaemonServer({ store, discovery, sessions, updater });
+  const handle = await startDaemonServer({ store, discovery, sessions, updater, tasks });
+  tasks.start();
 
   process.stderr.write(
     `[aha-daemon] listening on http://127.0.0.1:${handle.info.port} (pid ${handle.info.pid}, v${handle.info.version})\n`,

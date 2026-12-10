@@ -2,9 +2,40 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-> **Version**: `v0.3.4` · **Repository**: [https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
+> **Version**: `v0.4.0` · **Repository**: [https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
 
 AHA is a multi-agent workbench plugin for **Antigravity**. It lets you run multiple local coding agent CLIs (built-in and custom ACP agents) side by side inside Antigravity and seamlessly hand off a native Antigravity conversation (with an auto-generated local summary, touched files, and `git status`) to another CLI agent whenever you hit quota limits or want a second opinion.
+
+## Native delegation in v0.4.0
+
+The Antigravity model can delegate to any installed, enabled AHA agent, including custom stdio ACP agents configured in Workbench. Tasks use the existing local logins and the Agent/Magpie default model unless the caller selects a model. The Workbench and native handoff panel remain available.
+
+Create `task-settings.json` in `%USERPROFILE%\.gemini\aha-data` (or your `AHA_DATA_DIR`) and restart the v0.4.0 daemon. Set `workspaceRoots` to the projects you want to allow. The allowed list starts empty and `maxConcurrent` defaults to 2 (range 1–16). Restart Antigravity or reload its MCP server to discover the tools after updating.
+
+```json
+{
+  "workspaceRoots": ["C:/Projects/Example"],
+  "maxConcurrent": 2
+}
+```
+
+In a native conversation, ask Antigravity to use AHA to delegate a focused task. Include the approved working directory and a stable source conversation identifier. For example, ask for a read-only explanation of a particular module and give the worker only the facts it needs. Tools are asynchronous and return distinct task and session identifiers.
+
+| MCP tool | What it returns or changes |
+| --- | --- |
+| `aha_list_agents` | Available agents, allowed roots and concurrency limit |
+| `aha_delegate` | A new queued task for a registered agent. Supply `requestId`, `agentId`, absolute `cwd`, `prompt`, and either `sourceSessionId` or `parentTaskId`. Optional fields include `context`, `modelId`, `effort` and `timeoutMs`. |
+| `aha_task_status`, `aha_task_wait` | A task summary. Wait returns on a pending approval, terminal state or the requested wait limit (up to 20 seconds). |
+| `aha_task_observe` | A bounded page of activity metadata. Pass `nextCursor` back as `after` for the next page. |
+| `aha_task_result` | The terminal answer, stop reason and any error. Pass `nextOffset` as `offset` to read successive pages. |
+| `aha_task_cancel` | Cancellation of queued or running work. Wait for the terminal state if the worker is still stopping. |
+| `aha_task_continue` | A new task in the same worker session. Supply `taskId`, a new `requestId` and a follow-up `prompt`. The runner uses native session recovery when available and the existing Workbench wake behavior otherwise. |
+
+Reuse the same `requestId` and arguments for a network retry. Tasks with overlapping canonical working directories run one at a time, including parent and child directories. The execution deadline defaults to five minutes and starts when a task gets a slot. Queued work survives a daemon restart. In-flight work whose outcome is unknown is marked `interrupted` for review. The scheduler leaves such work for the caller to reconcile.
+
+Delegation sends the task prompt and optional context. For worker tool requests, AHA uses `ask` and surfaces approvals in Workbench. Antigravity separately controls permission to call its MCP tools. The workspace allowlist and overlapping-directory locks apply to AHA scheduled tasks. Worker processes run with the local account. Filesystem and network isolation depend on the worker's own sandbox or operating-system controls, so register only trusted ACP executables. The scheduler never reads a native conversation transcript to construct a task.
+
+Run `npm run verify:tasks` after building to exercise dispatch, permission requests, idempotency, failure and timeout, concurrency and restart through a test ACP agent.
 
 ## v0.3.4
 

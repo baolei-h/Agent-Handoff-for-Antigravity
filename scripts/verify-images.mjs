@@ -17,6 +17,7 @@ await build({
 export { Store } from './packages/daemon/db.ts';
 export { Discovery } from './packages/daemon/discovery.ts';
 export { SessionManager } from './packages/daemon/sessions.ts';
+export { TaskScheduler } from './packages/daemon/task-scheduler.ts';
 export { startDaemonServer } from './packages/daemon/server.ts';
 export { ClaudeRunner } from './packages/daemon/runners/claude-runner.ts';
 export { launchFor } from './packages/daemon/win-proc.ts';
@@ -31,7 +32,7 @@ export { IMAGE_CHUNK_BYTES } from './packages/shared/types.ts';
   outfile: bundle,
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
 });
-const { Store, Discovery, SessionManager, startDaemonServer, ClaudeRunner, launchFor, IMAGE_CHUNK_BYTES } = await import(pathToFileURL(bundle).href);
+const { Store, Discovery, SessionManager, TaskScheduler, startDaemonServer, ClaudeRunner, launchFor, IMAGE_CHUNK_BYTES } = await import(pathToFileURL(bundle).href);
 const mockFile = path.join(temp, 'mock-agent.mjs');
 fs.writeFileSync(mockFile, `
 import readline from 'node:readline';
@@ -76,9 +77,11 @@ const updater = { getStatus: () => ({ currentVersion: '0.3.4', updateAvailable: 
 
 async function start() {
   store = new Store(path.join(process.env.AHA_DATA_DIR, 'aha.db'));
+  store.claimScheduler();
   discovery = new Discovery(store);
   sessions = new SessionManager(store, discovery);
-  handle = await startDaemonServer({ store, discovery, sessions, updater });
+  const tasks = new TaskScheduler(store, sessions, discovery);
+  handle = await startDaemonServer({ store, discovery, sessions, updater, tasks });
 }
 
 async function request(method, apiPath, body, expected = 200) {
@@ -262,7 +265,7 @@ try {
   console.log('[PASS] Claude stream-json image content has correct source/media_type/base64 fields');
   console.log('Image verification passed. All runtime data used an isolated temporary directory.');
 } finally {
-  claude?.dispose();
+  await claude?.dispose();
   await handle?.close();
   store?.close();
   const resolved = fs.realpathSync(temp);
