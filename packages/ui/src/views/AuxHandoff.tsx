@@ -16,7 +16,7 @@ import { agentVisual, PERMISSION_MODES, statusLabel } from '../lib/agents.ts';
 import { ahaClient, type CreateSessionInput, type TransportMode } from '../lib/client.ts';
 import { clipboardImages, useImageDraft } from '../lib/images.ts';
 import { ImageAttachments } from '../components/ImageAttachments.tsx';
-import { Icon } from '../components/Icon.tsx';
+import { BrandMark, Icon } from '../components/Icon.tsx';
 
 interface AuxHandoffProps {
   agents: AgentDescriptor[];
@@ -205,32 +205,31 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
     <div className="aha-aux">
       {/* Compact Header */}
       <div className="aha-aux-head">
-        <div className="aha-tabs">
+        <BrandMark size={22} />
+        <div className="aha-view-tabs" role="group" aria-label="原生面板视图">
           <button
             type="button"
-            className={`aha-tab ${tab === 'handoff' ? 'active' : ''}`}
+            aria-pressed={tab === 'handoff'}
             onClick={() => setTab('handoff')}
           >
-            ⚡ 接力 ({visibleNativeCount})
+            <Icon name="handoff" size={14} />接力 ({visibleNativeCount})
           </button>
           <button
             type="button"
-            className={`aha-tab ${tab === 'chat' ? 'active' : ''}`}
+            aria-pressed={tab === 'chat'}
             onClick={() => {
               setTab('chat');
               if (!activeSessionId && visibleSessions[0]) onSelectSession(visibleSessions[0].id);
             }}
           >
-            💬 会话 ({visibleSessions.length})
+            <Icon name="message" size={14} />会话 ({visibleSessions.length})
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <span
-            className={`aha-pill ${transport === 'ws' ? 'aha-pill-success' : 'aha-pill-info'}`}
-            style={{ fontSize: 10 }}
-          >
-            {transport === 'ws' ? 'WS' : transport === 'poll' ? 'Poll' : '…'}
+        <div className="aha-aux-tools">
+          <span className="aha-transport" title="实时流状态">
+            <span className={`aha-dot aha-dot-${transport === 'ws' ? 'ready' : transport === 'poll' ? 'stopped' : 'starting'}`} />
+            {transport === 'ws' ? 'WS' : transport === 'poll' ? 'Poll' : '连接中'}
           </span>
           <button
             type="button"
@@ -238,7 +237,7 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
             onClick={onOpenSettings}
             title={updateAvailable ? '发现新版本，点击查看更新' : 'Agent、自定义 ACP 与更新设置'}
           >
-            ⚙ 设置
+            <Icon name="settings" size={15} />设置
             {updateAvailable && <span className="aha-update-dot" aria-label="发现新版本" />}
           </button>
         </div>
@@ -279,11 +278,12 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
           />
 
           {/* Target Agent, Model & Permission */}
-          <div className="aha-field">
-            <label className="aha-label">目标 CLI Agent / 模型 / 权限</label>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+          <div className="aha-field aha-aux-target">
+            <span className="aha-label">接力目标</span>
+            <div className="aha-form-row">
               <select
                 className="aha-select"
+                aria-label="目标 Agent"
                 value={agentId}
                 onChange={(e) => setAgentId(e.target.value)}
                 style={{ fontSize: 12 }}
@@ -298,6 +298,7 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
 
               <select
                 className="aha-select"
+                aria-label="权限模式"
                 value={permissionMode}
                 onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
                 style={{ fontSize: 12 }}
@@ -326,13 +327,13 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
               inlineEffort
             />
 
-            <div style={{ display: 'flex', gap: 5 }}>
+            <div className="aha-field-with-action">
               <input
-                className="aha-input"
+                className="aha-input aha-mono"
+                aria-label="工作目录"
                 value={selectedCwd}
                 onChange={(e) => onCwdChange(e.target.value)}
                 placeholder="工作区目录 (cwd)"
-                style={{ fontSize: 11.5, fontFamily: 'var(--aha-mono)', flex: 1 }}
               />
               <button
                 type="button"
@@ -340,7 +341,7 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
                 onClick={onOpenFolderBrowser}
                 title="浏览选择目录"
               >
-                📁 浏览
+                <Icon name="folder" size={14} />浏览
               </button>
             </div>
           </div>
@@ -358,29 +359,19 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
           </div>
           <button
             type="button"
-            className="aha-btn aha-btn-primary"
-            style={{ width: '100%', padding: '8px 12px', flexShrink: 0 }}
+            className="aha-btn aha-btn-primary aha-aux-submit"
             disabled={launching || images.busy || briefLoading || !currentAgent?.installed || (images.attachments.length > 0 && currentAgent.supportsImages === false)}
             onClick={() => void handleLaunch()}
           >
             {launching ? '正在启动接力会话…' : '新建接力会话并开始'}
+            {!launching && <Icon name="forward" size={14} />}
           </button>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+        <div className="aha-aux-chat">
           {/* Compact Session Switcher */}
           {visibleSessions.length > 0 && (
-            <div
-              style={{
-                display: 'flex',
-                gap: 4,
-                padding: '6px 8px',
-                borderBottom: '1px solid var(--aha-border)',
-                overflowX: 'auto',
-                background: 'var(--aha-bg-2)',
-                flexShrink: 0,
-              }}
-            >
+            <div className="aha-aux-sessions" role="group" aria-label="选择接力会话">
               {visibleSessions.map((s) => {
                 const desc = agents.find((a) => a.id === s.agentId);
                 const v = agentVisual(s.agentId, desc?.name);
@@ -389,7 +380,8 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
                   <button
                     key={s.id}
                     type="button"
-                    className={`aha-btn aha-btn-xs ${selected ? 'aha-btn-primary' : ''}`}
+                    className="aha-btn aha-btn-ghost aha-btn-xs"
+                    aria-pressed={selected}
                     onClick={() => onSelectSession(s.id)}
                     title={`${v.label} · ${statusLabel(s.status)} · ${s.title}`}
                   >

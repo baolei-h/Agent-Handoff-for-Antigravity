@@ -3,6 +3,7 @@ import type { FileNode, GitChange } from '../../../shared/types.ts';
 import { formatBytes, joinWinOrPosixPath } from '../lib/agents.ts';
 import { ahaClient, type FileContent } from '../lib/client.ts';
 import { highlightCode, renderDiffHtml, renderMarkdown } from '../lib/markdown.ts';
+import { Icon } from './Icon.tsx';
 
 interface RightPaneProps {
   cwd: string;
@@ -149,28 +150,18 @@ export const RightPane: React.FC<RightPaneProps> = ({ cwd, onToast }) => {
           <button
             type="button"
             className={`aha-tree-row ${isSelected ? 'active' : ''}`}
-            style={{ paddingLeft: 8 + depth * 14 }}
+            style={{ paddingInlineStart: 8 + depth * 14 }}
+            aria-expanded={node.dir ? isOpen : undefined}
+            aria-current={isSelected ? 'true' : undefined}
             onClick={() => (node.dir ? toggleFolder(node.path) : void openFilePreview(node.path))}
           >
-            <span style={{ width: 14, textAlign: 'center', flexShrink: 0, color: 'var(--aha-fg-3)' }}>
-              {node.dir ? (isOpen ? '▾' : '▸') : '·'}
+            <span className="aha-tree-twist" aria-hidden="true">
+              {node.dir && <Icon name={isOpen ? 'down' : 'chevron'} size={12} />}
             </span>
-            <span>{node.dir ? '📁' : '📄'}</span>
-            <span
-              style={{
-                flex: 1,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-              title={node.path}
-            >
-              {node.name}
-            </span>
+            <Icon name={node.dir ? 'folder' : 'file'} size={15} />
+            <span className="aha-tree-name" title={node.path}>{node.name}</span>
             {!node.dir && node.size !== undefined && (
-              <span style={{ fontSize: 10.5, color: 'var(--aha-fg-3)', flexShrink: 0 }}>
-                {formatBytes(node.size)}
-              </span>
+              <small className="aha-tree-size">{formatBytes(node.size)}</small>
             )}
           </button>
           {node.dir && isOpen && (
@@ -190,31 +181,9 @@ export const RightPane: React.FC<RightPaneProps> = ({ cwd, onToast }) => {
   const isMarkdown = preview?.file?.ext === '.md' || preview?.file?.ext === '.markdown';
 
   return (
-    <aside className="aha-right">
+    <aside className="aha-right" aria-label="文件与 Diff">
       <div className="aha-right-head">
-        <div className="aha-tabs">
-          <button
-            type="button"
-            className={`aha-tab ${tab === 'files' ? 'active' : ''}`}
-            onClick={() => setTab('files')}
-          >
-            Files
-          </button>
-          <button
-            type="button"
-            className={`aha-tab ${tab === 'changes' ? 'active' : ''}`}
-            onClick={() => setTab('changes')}
-          >
-            Changes {changes.length > 0 ? `(${changes.length})` : ''}
-          </button>
-          <button
-            type="button"
-            className={`aha-tab ${tab === 'preview' ? 'active' : ''}`}
-            onClick={() => setTab('preview')}
-          >
-            Preview
-          </button>
-        </div>
+        <h2><Icon name="panel" size={15} />文件与 Diff</h2>
         <button
           type="button"
           className="aha-btn aha-btn-ghost aha-btn-xs"
@@ -223,21 +192,29 @@ export const RightPane: React.FC<RightPaneProps> = ({ cwd, onToast }) => {
             void loadGit();
           }}
           title="刷新文件和 Git 状态"
+          aria-label="刷新文件和 Git 状态"
         >
-          ↻
+          <Icon name="refresh" size={15} />
         </button>
+      </div>
+      <div className="aha-view-tabs aha-right-tabs" role="group" aria-label="文件面板视图">
+        <button type="button" aria-pressed={tab === 'files'} onClick={() => setTab('files')}>文件</button>
+        <button type="button" aria-pressed={tab === 'changes'} onClick={() => setTab('changes')}>
+          变更{changes.length > 0 ? ` (${changes.length})` : ''}
+        </button>
+        <button type="button" aria-pressed={tab === 'preview'} onClick={() => setTab('preview')}>预览</button>
       </div>
 
       {tab === 'files' && (
         <div className="aha-right-body">
           {!cwd ? (
-            <div style={{ color: 'var(--aha-fg-3)', padding: 12 }}>未选择工作区目录</div>
+            <div className="aha-right-placeholder">未选择工作区目录</div>
           ) : fsError ? (
             <div className="aha-notice error">{fsError}</div>
           ) : loadingDir[''] && !dirMap[''] ? (
-            <div style={{ color: 'var(--aha-fg-3)', padding: 12 }}>加载目录中…</div>
+            <div className="aha-right-placeholder">加载目录中…</div>
           ) : (dirMap[''] ?? []).length === 0 ? (
-            <div style={{ color: 'var(--aha-fg-3)', padding: 12 }}>目录为空</div>
+            <div className="aha-right-placeholder">目录为空</div>
           ) : (
             renderTree('', 0)
           )}
@@ -247,36 +224,36 @@ export const RightPane: React.FC<RightPaneProps> = ({ cwd, onToast }) => {
       {tab === 'changes' && (
         <div className="aha-right-body">
           {gitLoading ? (
-            <div style={{ color: 'var(--aha-fg-3)', padding: 12 }}>检查 Git 变更中…</div>
+            <div className="aha-right-placeholder">检查 Git 变更中…</div>
           ) : !isGitRepo ? (
-            <div style={{ color: 'var(--aha-fg-3)', padding: 12 }}>当前目录不是 Git 仓库。</div>
+            <div className="aha-right-placeholder">当前目录不是 Git 仓库。</div>
           ) : changes.length === 0 ? (
-            <div style={{ color: 'var(--aha-fg-3)', padding: 12 }}>工作区干净，暂无未提交改动。</div>
+            <div className="aha-right-placeholder">工作区干净，暂无未提交改动。</div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <div className="aha-change-list">
               {changes.map((c) => (
                 <div
                   key={`${c.status}-${c.path}`}
-                  style={{ display: 'flex', alignItems: 'center', gap: 4 }}
+                  className="aha-change-row"
                 >
                   <button
                     type="button"
                     className={`aha-tree-row ${preview?.rel === c.path && preview.mode === 'diff' ? 'active' : ''}`}
+                    aria-current={preview?.rel === c.path && preview.mode === 'diff' ? 'true' : undefined}
                     onClick={() => void openDiffPreview(c.path)}
                     title={`查看 Diff: ${c.path}`}
                   >
                     <span className={gitBadgeClass(c.status)}>{c.status}</span>
-                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {c.path}
-                    </span>
+                    <span className="aha-tree-name">{c.path}</span>
                   </button>
                   <button
                     type="button"
                     className="aha-btn aha-btn-ghost aha-btn-xs"
                     onClick={() => void handleOpenInAntigravity(c.path)}
                     title="在 Antigravity 打开"
+                    aria-label={`在 Antigravity 打开 ${c.path}`}
                   >
-                    ↗
+                    <Icon name="external" size={14} />
                   </button>
                 </div>
               ))}
@@ -286,25 +263,23 @@ export const RightPane: React.FC<RightPaneProps> = ({ cwd, onToast }) => {
       )}
 
       {tab === 'preview' && (
-        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+        <div className="aha-file-preview">
           {!preview ? (
-            <div style={{ color: 'var(--aha-fg-3)', padding: 16 }}>
-              从 Files 或 Changes 中选择一个文件以预览内容或查看 Git Diff。
+            <div className="aha-right-placeholder">
+              从「文件」或「变更」中选择要预览的文件。
             </div>
           ) : (
             <>
               <div className="aha-preview-bar">
-                <span
-                  style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}
-                  title={preview.rel}
-                >
-                  {preview.rel}
-                </span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                <div className="aha-preview-name">
+                  <Icon name={preview.mode === 'diff' ? 'diff' : 'file'} size={15} />
+                  <span title={preview.rel}>{preview.rel}</span>
+                </div>
+                <div className="aha-preview-actions">
                   {preview.mode === 'diff' ? (
                     <button
                       type="button"
-                      className="aha-btn aha-btn-xs"
+                      className="aha-btn aha-btn-ghost aha-btn-xs"
                       onClick={() => void openFilePreview(preview.rel)}
                     >
                       全文
@@ -314,18 +289,18 @@ export const RightPane: React.FC<RightPaneProps> = ({ cwd, onToast }) => {
                       {isMarkdown && (
                         <button
                           type="button"
-                          className="aha-btn aha-btn-xs"
+                          className="aha-btn aha-btn-ghost aha-btn-xs"
                           onClick={() =>
                             setPreview((p) => (p ? { ...p, mdRendered: !p.mdRendered } : p))
                           }
                         >
-                          {preview.mdRendered ? 'Raw' : 'Preview'}
+                          {preview.mdRendered ? '原文' : '渲染预览'}
                         </button>
                       )}
                       {isGitRepo && (
                         <button
                           type="button"
-                          className="aha-btn aha-btn-xs"
+                          className="aha-btn aha-btn-ghost aha-btn-xs"
                           onClick={() => void openDiffPreview(preview.rel)}
                         >
                           Diff
@@ -335,15 +310,15 @@ export const RightPane: React.FC<RightPaneProps> = ({ cwd, onToast }) => {
                   )}
                   <button
                     type="button"
-                    className="aha-btn aha-btn-primary aha-btn-xs"
+                    className="aha-btn aha-btn-ghost aha-btn-xs"
                     onClick={() => void handleOpenInAntigravity(preview.rel)}
                   >
-                    在 Antigravity 打开
+                    <Icon name="external" size={14} />在 Antigravity 打开
                   </button>
                 </div>
               </div>
 
-              <div className="aha-right-body" style={{ padding: 0 }}>
+              <div className="aha-right-body aha-file-preview-content">
                 {preview.loading ? (
                   <div style={{ padding: 14, color: 'var(--aha-fg-3)' }}>加载中…</div>
                 ) : preview.error ? (

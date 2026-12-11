@@ -2,6 +2,11 @@ interface Window {
   __AHA_VIEW__?: 'workbench' | 'aux' | 'tasks';
 }
 
+declare module '*.svg' {
+  const url: string;
+  export default url;
+}
+
 declare module 'dompurify' {
   interface Config {
     ADD_ATTR?: string[];

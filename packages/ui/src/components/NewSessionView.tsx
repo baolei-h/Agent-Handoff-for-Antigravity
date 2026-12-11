@@ -188,27 +188,22 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
         if (!creating) void images.addFiles(files);
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 17, fontWeight: 650 }}>
-            {mode === 'handoff' ? '从 Antigravity 接力' : '新建对话'}
-          </h2>
-        </div>
-
-        <div className="aha-tabs">
+      <div className="aha-launch-heading">
+        <h2 className="aha-page-title">{mode === 'handoff' ? '从 Antigravity 接力' : '新建会话'}</h2>
+        <div className="aha-view-tabs" role="group" aria-label="创建方式">
           <button
             type="button"
-            className={`aha-tab ${mode === 'new' ? 'active' : ''}`}
+            aria-pressed={mode === 'new'}
             onClick={() => onModeChange('new')}
           >
-            新建对话
+            <Icon name="newChat" size={14} />新建会话
           </button>
           <button
             type="button"
-            className={`aha-tab ${mode === 'handoff' ? 'active' : ''}`}
+            aria-pressed={mode === 'handoff'}
             onClick={() => onModeChange('handoff')}
           >
-            从 Antigravity 接力 ({visibleNativeCount})
+            <Icon name="handoff" size={14} />接力 ({visibleNativeCount})
           </button>
         </div>
       </div>
@@ -232,19 +227,19 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
 
       {/* Workspace selector */}
       <div className="aha-field">
-        <label className="aha-label">工作目录</label>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <label className="aha-label" htmlFor="aha-launch-cwd">工作目录</label>
+        <div className="aha-field-with-action">
           <input
-            className="aha-input"
+            className="aha-input aha-mono"
+            id="aha-launch-cwd"
             value={selectedCwd}
             onChange={(e) => onCwdChange(e.target.value)}
             placeholder="例如 C:\Users\...\my-project"
             list="aha-recent-workspaces"
-            style={{ flex: 1 }}
           />
           <button
             type="button"
-            className="aha-btn aha-btn-sm"
+            className="aha-btn"
             onClick={onOpenFolderBrowser}
             title="打开内置目录浏览器选择工作区"
           >
@@ -261,7 +256,7 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
       {/* CLI Agent Picker */}
       <div className="aha-field">
         <span className="aha-label">Agent</span>
-        <div className="aha-agent-grid">
+        <div className="aha-agent-grid" role="group" aria-label="选择 Agent">
           {agents.map((a) => {
             const v = agentVisual(a.id, a.name);
             const selected = a.id === agentId;
@@ -270,27 +265,19 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
                 key={a.id}
                 type="button"
                 disabled={!a.installed}
-                className={`aha-agent-card ${selected ? 'selected' : ''}`}
+                className="aha-agent-card"
+                aria-pressed={selected}
                 onClick={() => setAgentId(a.id)}
                 title={a.probeError || a.launch || a.name}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, minWidth: 0 }}>
-                    <span className="aha-dot" style={{ background: a.installed ? v.color : 'var(--aha-fg-3)' }} />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {a.name}
-                    </span>
-                  </span>
-                  <span
-                    className={a.installed ? 'aha-pill aha-pill-success' : 'aha-pill'}
-                    style={{ fontSize: 10, padding: '0 5px' }}
-                  >
-                    {a.installed ? (a.probing ? '探测中' : a.isCustom ? '自定义' : '就绪') : '未安装'}
-                  </span>
-                </div>
-                <div style={{ fontSize: 11, color: 'var(--aha-fg-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {a.version || (a.installed ? a.protocol : a.probeError || 'Not on PATH')}
-                </div>
+                <span className="aha-dot" style={{ background: a.installed ? v.color : 'var(--aha-fg-3)' }} />
+                <span className="aha-agent-card-copy">
+                  <strong title={a.name}>{a.name}</strong>
+                  <small>{a.version || (a.installed ? a.protocol : a.probeError || '未在 PATH 中找到')}</small>
+                </span>
+                <small className="aha-agent-card-status">
+                  {a.installed ? (a.probing ? '探测中' : a.isCustom ? '自定义' : '就绪') : '未安装'}
+                </small>
               </button>
             );
           })}
@@ -300,7 +287,7 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
       {/* Model & Permission Mode */}
       <div className="aha-form-row">
         <div className="aha-field">
-          <label className="aha-label">模型与思考强度</label>
+          <span className="aha-label">模型与思考强度</span>
           <ModelPicker
             agent={currentAgent}
             modelId={modelId}
@@ -317,16 +304,15 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
             inlineEffort
           />
           {currentAgent?.defaultModelId && modelId === 'default' && (
-            <div style={{ fontSize: 11, color: 'var(--aha-fg-3)' }}>
-              当前 Agent 默认：{currentAgent.defaultModelId}
-            </div>
+            <small className="aha-launch-default">Agent 默认 · {currentAgent.defaultModelId}</small>
           )}
         </div>
 
         <div className="aha-field">
-          <label className="aha-label">权限模式</label>
+          <label className="aha-label" htmlFor="aha-launch-permission">权限模式</label>
           <select
             className="aha-select"
+            id="aha-launch-permission"
             value={permissionMode}
             onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
           >
@@ -339,14 +325,14 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
         </div>
       </div>
 
-      {/* Initial Prompt (new session mode only; handoff mode uses HandoffPanel above) */}
-      {mode === 'new' && (
-        <div className="aha-field aha-new-prompt">
-          <label className="aha-label">消息</label>
+      <div className="aha-field">
+        {mode === 'new' && <label className="aha-label" htmlFor="aha-launch-message">首条消息</label>}
+        <div className={mode === 'new' ? 'aha-composer-box aha-launch-composer' : 'aha-launch-finish'}>
           <ImageAttachments attachments={images.attachments} onRemove={creating || images.busy ? undefined : (id) => { void images.remove(id).catch(() => onToast('图片草稿保存失败')); }} />
-          <textarea
-            className="aha-textarea"
-            rows={4}
+          {mode === 'new' && <textarea
+            className="aha-composer-input"
+            id="aha-launch-message"
+            rows={3}
             value={newPromptDraft}
             onChange={(e) => onNewPromptDraftChange(e.target.value)}
             onCompositionStart={() => {
@@ -364,45 +350,35 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
                 void handleSubmit(e as unknown as React.FormEvent);
               }
             }}
-            placeholder="例如：帮我检查当前仓库的测试状态并定位失败原因…"
-          />
+            placeholder="输入指令，或创建一个空会话…"
+          />}
+          <div className="aha-launch-actions">
+            <div className="aha-new-attachments">
+              <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => {
+                const files = Array.from(event.target.files ?? []);
+                event.target.value = '';
+                void images.addFiles(files);
+              }} />
+              <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" disabled={creating || images.busy || currentAgent?.supportsImages === false}
+                onClick={() => fileInputRef.current?.click()} title={currentAgent?.supportsImages === false ? '当前 Agent 未声明图片输入能力' : '支持选择图片、截图粘贴和拖入'}>
+                <Icon name="attachment" />添加图片
+              </button>
+              {images.uploading && <span className="aha-attachment-status" role="status">正在上传 {images.progress}%</span>}
+              {images.error && <span className="aha-attachment-error" role="alert">{images.error}<button type="button" className="aha-btn aha-btn-ghost aha-btn-xs" disabled={images.busy} onClick={() => void images.retry().catch(() => undefined)}>重试保存</button></span>}
+            </div>
+            <input className="aha-input aha-launch-name" value={title} onChange={(e) => setTitle(e.target.value)}
+              aria-label="自定义会话标题" placeholder="会话标题（可选）" />
+            <button
+              type="button"
+              className="aha-btn aha-btn-primary"
+              onClick={(event) => void handleSubmit(event)}
+              disabled={creating || images.busy || briefLoading || !currentAgent?.installed || (images.attachments.length > 0 && currentAgent.supportsImages === false)}
+            >
+              {creating ? '正在创建会话…' : mode === 'handoff' ? '新建接力会话并开始' : '创建会话并进入'}
+              {!creating && <Icon name="forward" size={14} />}
+            </button>
+          </div>
         </div>
-      )}
-
-      <div className="aha-new-attachments">
-        <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => {
-          const files = Array.from(event.target.files ?? []);
-          event.target.value = '';
-          void images.addFiles(files);
-        }} />
-        <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" disabled={creating || images.busy || currentAgent?.supportsImages === false} onClick={() => fileInputRef.current?.click()} title={currentAgent?.supportsImages === false ? '当前 Agent 未声明图片输入能力' : '支持选择图片、截图粘贴和拖入'}>
-          <Icon name="attachment" />添加图片
-        </button>
-        {mode === 'handoff' && <ImageAttachments attachments={images.attachments} onRemove={creating || images.busy ? undefined : (id) => { void images.remove(id).catch(() => onToast('图片草稿保存失败')); }} />}
-        {images.uploading && <span className="aha-attachment-status" role="status">正在上传 {images.progress}%</span>}
-        {images.error && <span className="aha-attachment-error" role="alert">{images.error}<button type="button" className="aha-btn aha-btn-ghost aha-btn-xs" disabled={images.busy} onClick={() => void images.retry().catch(() => undefined)}>重试保存</button></span>}
-      </div>
-
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-        <input
-          className="aha-input"
-          style={{ maxWidth: 300 }}
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="自定义会话标题（可选）"
-        />
-        <button
-          type="button"
-          className="aha-btn aha-btn-primary"
-          onClick={(event) => void handleSubmit(event)}
-          disabled={creating || images.busy || briefLoading || !currentAgent?.installed || (images.attachments.length > 0 && currentAgent.supportsImages === false)}
-        >
-          {creating
-            ? '正在创建会话…'
-            : mode === 'handoff'
-              ? '新建接力会话并开始 →'
-              : '创建会话并进入 →'}
-        </button>
       </div>
     </form>
   );

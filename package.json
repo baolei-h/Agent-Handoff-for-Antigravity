@@ -1,6 +1,6 @@
 {
   "name": "agent-handoff-in-antigravity",
-  "version": "0.4.0",
+  "version": "0.4.5",
   "private": true,
   "type": "module",
   "description": "AHA - Agent handoff in Antigravity: a multi-agent workbench plugin with image attachments for Antigravity.",

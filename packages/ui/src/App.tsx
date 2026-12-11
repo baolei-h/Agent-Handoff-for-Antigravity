@@ -13,6 +13,7 @@ import type {
 } from '../../shared/types.ts';
 import { FolderBrowserModal } from './components/FolderBrowserModal.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
+import { BrandMark } from './components/Icon.tsx';
 import { ahaClient, type CreateSessionInput, type TransportMode } from './lib/client.ts';
 import { AuxHandoff } from './views/AuxHandoff.tsx';
 import { Workbench } from './views/Workbench.tsx';
@@ -679,9 +680,7 @@ export const App: React.FC = () => {
           color: 'var(--aha-fg-2)',
         }}
       >
-        <div className="aha-brand-logo" style={{ width: 36, height: 36, fontSize: 16 }}>
-          A
-        </div>
+        <BrandMark size={36} />
         <div>正在连接 AHA Daemon…</div>
       </div>
     );

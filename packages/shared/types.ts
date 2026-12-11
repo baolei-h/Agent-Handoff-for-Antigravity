@@ -1,6 +1,6 @@
 // Shared protocol types between daemon, MCP server and UI.
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.4.5';
 
 export type AgentId = 'claude' | 'codex' | 'codebuddy' | 'hermes' | 'pi' | (string & {});
 

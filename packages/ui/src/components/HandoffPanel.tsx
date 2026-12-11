@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { HandoffBrief, NativeSessionInfo } from '../../../shared/types.ts';
 import { basenameOf, formatRelativeTime, sameWorkspacePath } from '../lib/agents.ts';
+import { Icon } from './Icon.tsx';
 
 export function composeHandoffPrompt(contextText: string, nextStep: string): string {
   const ctx = contextText.trim();
@@ -103,37 +104,20 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: compact ? 10 : 12 }}>
+    <div className={`aha-handoff-panel ${compact ? 'compact' : ''}`}>
       {/* Source list header + controls */}
       <div className="aha-field">
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 6,
-            flexWrap: 'wrap',
-          }}
-        >
-          <span className="aha-label">选择 Antigravity 原生对话</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div className="aha-handoff-source-head">
+          <span className="aha-label">Antigravity 原生对话</span>
+          <div className="aha-handoff-source-options">
             <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                fontSize: 11,
-                color: 'var(--aha-fg-2)',
-                cursor: 'pointer',
-                userSelect: 'none',
-              }}
+              className="aha-handoff-empty-option"
               title="默认隐藏 0 轮空对话"
             >
               <input
                 type="checkbox"
                 checked={showEmpty}
                 onChange={(e) => setShowEmpty(e.target.checked)}
-                style={{ margin: 0 }}
               />
               <span>显示空对话{emptyCount > 0 ? ` (${emptyCount})` : ''}</span>
             </label>
@@ -143,39 +127,40 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
               disabled={refreshing}
               onClick={() => void handleRefresh()}
             >
-              {refreshing ? '刷新中…' : '↻ 刷新'}
+              <Icon name="refresh" size={14} />{refreshing ? '刷新中…' : '刷新'}
             </button>
           </div>
         </div>
 
         {/* Filter pills + search */}
         <div className="aha-handoff-toolbar">
-          <div className="aha-tabs" style={{ flexShrink: 0 }}>
+          <div className="aha-view-tabs" role="group" aria-label="原生对话范围">
             <button
               type="button"
-              className={`aha-tab ${projectFilter === 'current' ? 'active' : ''}`}
-              style={{ padding: '3px 8px', fontSize: 11 }}
+              aria-pressed={projectFilter === 'current'}
               onClick={() => setProjectFilter('current')}
             >
               当前项目 ({currentProjectCount})
             </button>
             <button
               type="button"
-              className={`aha-tab ${projectFilter === 'all' ? 'active' : ''}`}
-              style={{ padding: '3px 8px', fontSize: 11 }}
+              aria-pressed={projectFilter === 'all'}
               onClick={() => setProjectFilter('all')}
             >
               全部项目
             </button>
           </div>
-          <input
-            type="text"
-            className="aha-input"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索标题、项目名或路径…"
-            style={{ fontSize: 11.5, padding: '4px 8px', flex: 1, minWidth: 110 }}
-          />
+          <div className="aha-handoff-search">
+            <Icon name="search" size={14} />
+            <input
+              type="search"
+              className="aha-input"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="搜索原生对话"
+              placeholder="搜索标题、项目名或路径…"
+            />
+          </div>
         </div>
 
         {filteredNative.length === 0 ? (
@@ -198,10 +183,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
             )}
           </div>
         ) : (
-          <div
-            className="aha-native-list"
-            style={{ maxHeight: compact ? 185 : 210, overflowY: 'auto' }}
-          >
+          <div className="aha-native-list">
             {filteredNative.map((ns) => {
               const isCurrentProject = sameWorkspacePath(ns.cwd, selectedCwd);
               const projectLabel = ns.projectName || (ns.cwd ? basenameOf(ns.cwd) : '');
@@ -209,66 +191,21 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
                 <button
                   key={ns.conversationId}
                   type="button"
-                  className={`aha-native-card ${selectedNativeId === ns.conversationId ? 'selected' : ''}`}
+                  className="aha-native-card"
+                  aria-pressed={selectedNativeId === ns.conversationId}
                   onClick={() => onSelectNative(ns)}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <span
-                      style={{
-                        fontWeight: 600,
-                        fontSize: compact ? 12 : 12.5,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={ns.title || ns.conversationId}
-                    >
-                      {ns.title || ns.conversationId}
-                    </span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                      {isCurrentProject && (
-                        <span className="aha-pill aha-pill-info" style={{ fontSize: 10, padding: '0 5px' }}>
-                          当前项目
-                        </span>
-                      )}
-                      {ns.quotaExhausted && (
-                        <span className="aha-pill aha-pill-danger" style={{ fontSize: 10, padding: '0 5px' }}>
-                          Quota Exhausted
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      fontSize: 11,
-                      color: 'var(--aha-fg-3)',
-                      minWidth: 0,
-                    }}
-                  >
-                    {projectLabel && (
-                      <>
-                        <span
-                          title={ns.cwd || projectLabel}
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            maxWidth: compact ? 110 : 180,
-                            color: 'var(--aha-fg-2)',
-                          }}
-                        >
-                          📁 {projectLabel}
-                        </span>
-                        <span>·</span>
-                      </>
-                    )}
-                    <span style={{ flexShrink: 0 }}>{ns.turns} 轮</span>
-                    <span>·</span>
-                    <span style={{ flexShrink: 0 }}>{formatRelativeTime(ns.updatedAt)}</span>
-                  </div>
+                  <Icon name="message" size={15} />
+                  <span className="aha-native-copy">
+                    <strong title={ns.title || ns.conversationId}>{ns.title || ns.conversationId}</strong>
+                    <small title={ns.cwd || projectLabel}>
+                      {projectLabel && `${projectLabel} · `}{ns.turns} 轮 · {formatRelativeTime(ns.updatedAt)}
+                      {isCurrentProject && ' · 当前项目'}
+                    </small>
+                  </span>
+                  {ns.quotaExhausted && <span className="aha-native-quota" title="Quota Exhausted">
+                    <Icon name="alert" size={13} />额度耗尽
+                  </span>}
                 </button>
               );
             })}
@@ -283,18 +220,9 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
         ) : briefData || contextText.trim() ? (
           <div className="aha-ctx-preview">
             <div className="aha-ctx-preview-head">
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div
-                  style={{
-                    fontWeight: 600,
-                    fontSize: 12.5,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                  title={briefData?.title}
-                >
-                  📋 {briefData?.title || '已就绪接力上下文'}
+              <div className="aha-ctx-summary">
+                <div className="aha-ctx-title" title={briefData?.title}>
+                  <Icon name="file" size={15} /><strong>{briefData?.title || '接力上下文'}</strong>
                 </div>
                 <div className="aha-ctx-preview-meta">
                   {briefData?.projectName && (
@@ -324,10 +252,11 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
               </div>
               <button
                 type="button"
-                className="aha-btn aha-btn-xs"
+                className="aha-btn aha-btn-ghost aha-btn-xs"
+                aria-expanded={contextExpanded}
                 onClick={() => setContextExpanded((v) => !v)}
               >
-                {contextExpanded ? '收起完整上下文 ▲' : '查看 / 编辑完整上下文 ▼'}
+                {contextExpanded ? '收起上下文' : '查看 / 编辑上下文'}<Icon name={contextExpanded ? 'chevron' : 'down'} size={13} />
               </button>
             </div>
 
@@ -363,6 +292,7 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
                 rows={compact ? 7 : 9}
                 value={contextText}
                 onChange={(e) => onContextTextChange(e.target.value)}
+                aria-label="接力上下文"
                 placeholder="接力上下文内容…"
                 style={{ fontSize: 11.5, marginTop: 4 }}
               />
@@ -387,10 +317,11 @@ export const HandoffPanel: React.FC<HandoffPanelProps> = ({
 
       {/* Prominent "Next Step (optional)" textarea */}
       <div className="aha-field">
-        <label className="aha-label">接下来做什么（选填）</label>
+        <label className="aha-label" htmlFor="aha-handoff-next">接下来做什么（选填）</label>
         <textarea
           className="aha-textarea"
-          rows={compact ? 3 : 3}
+          id="aha-handoff-next"
+          rows={3}
           value={nextStep}
           onChange={(e) => onNextStepChange(e.target.value)}
           onCompositionStart={() => {

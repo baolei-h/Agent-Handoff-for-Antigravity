@@ -203,6 +203,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         .slice(0, 12)
         .map((c) => ({
           id: `cmd-${c.name}`,
+          icon: 'terminal' as const,
           label: `/${c.name}`,
           meta: c.description || c.hint || '',
           insert: `/${c.name} `,
@@ -216,7 +217,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       .slice(0, 15)
       .map((n) => ({
         id: `file-${n.path}`,
-        label: n.dir ? `📁 ${n.path}/` : `📄 ${n.path}`,
+        icon: n.dir ? 'folder' as const : 'file' as const,
+        label: n.dir ? `${n.path}/` : n.path,
         meta: n.dir ? 'dir' : '',
         insert: n.dir ? `@${n.path}/` : `@${n.path} `,
         keepOpen: n.dir,
@@ -478,51 +480,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [session.pendingModelId, session.pendingEffort, agent?.models]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }}>
+    <div className={`aha-chat ${compact ? 'compact' : ''}`}>
       {/* Header */}
       <div className="aha-chat-header">
         <div className="aha-chat-header-info">
-          <span
-            className="aha-pill"
-            style={{
-              color: visual.color,
-              background: visual.bg,
-              borderColor: `${visual.color}55`,
-              fontWeight: 650,
-            }}
-            title={`会话绑定 Agent: ${visual.label}`}
-          >
-            {visual.short} · {visual.label}
+          <span className="aha-chat-agent-mark" aria-hidden="true">
+            <Icon name="message" size={17} />
           </span>
           <div className="aha-chat-title-wrap">
             <div className="aha-chat-title" title={session.title}>
               {session.title}
             </div>
             <div className="aha-chat-sub">
-              <span className={`aha-dot aha-dot-${session.status}`} />
-              <span>{statusLabel(session.status)}</span>
-              <span>·</span>
+              <span className="aha-chat-agent-name" title={visual.label}>{visual.label}</span>
+              <span className="aha-inline-icon"><span className={`aha-dot aha-dot-${session.status}`} />{statusLabel(session.status)}</span>
               <button
                 type="button"
                 className="aha-header-model-pill"
+                aria-expanded={modelPickerOpen}
                 onClick={() => setModelPickerOpen((o) => !o)}
                 title="点击切换模型或思考强度（运行中支持预约下一轮切换）"
               >
                 {switchingModel && <span className="aha-spinner" aria-hidden="true" />}
                 <span>{headerModelText}</span>
-                <span style={{ opacity: 0.7 }}>▾</span>
+                <Icon name="down" size={12} />
               </button>
-              <span>·</span>
-              <span className="aha-pill" style={{ padding: '0 5px', fontSize: 10.5 }}>
-                {session.permissionMode}
-              </span>
+              <span className="aha-inline-icon" title="权限模式"><Icon name="shield" size={12} />{session.permissionMode}</span>
               {!compact && (
-                <>
-                  <span>·</span>
-                  <span title={session.cwd} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {basenameOf(session.cwd)}
-                  </span>
-                </>
+                <span className="aha-chat-workspace" title={session.cwd}>{basenameOf(session.cwd)}</span>
               )}
             </div>
           </div>
@@ -536,38 +521,39 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onClick={handleCancel}
               disabled={cancelling}
             >
-              {cancelling ? '停止中…' : '停止'}
+              <Icon name="stop" size={14} />{cancelling ? '停止中…' : '停止'}
             </button>
           )}
           {onReleaseSession && session.runnerAlive && !isActiveTurn && (
             <button
               type="button"
-              className="aha-btn aha-btn-sm"
+              className="aha-btn aha-btn-ghost aha-btn-sm"
               onClick={() => void onReleaseSession(session.id)}
               title="手动释放该会话后台进程以节省内存，下次发消息自动唤醒"
             >
-              💤 休眠
+              <Icon name="moon" size={14} />休眠
             </button>
           )}
           {onSendContextBack && canUpdateContext && (
             <button
               type="button"
-              className="aha-btn aha-btn-primary aha-btn-sm"
+              className="aha-btn aha-btn-ghost aha-btn-sm"
               onClick={handleSendBack}
               disabled={sendingBack || !derived.lastAssistantText}
               title="将本会话最新结论附加到 Antigravity 下一条消息的上下文中"
             >
-              {sendingBack ? '发送中…' : '把结论发回 Antigravity'}
+              <Icon name="handoff" size={15} />{sendingBack ? '发送中…' : '把结论发回 Antigravity'}
             </button>
           )}
           {onToggleRightPane && (
             <button
               type="button"
-              className="aha-btn aha-btn-sm"
+              className="aha-btn aha-btn-ghost aha-btn-sm"
+              aria-expanded={rightPaneOpen}
               onClick={onToggleRightPane}
               title={rightPaneOpen ? '收起右侧工作区面板' : '展开右侧工作区面板'}
             >
-              {rightPaneOpen ? '隐藏文件 ◨' : '文件 / Diff ◨'}
+              <Icon name="panel" />{rightPaneOpen ? '隐藏文件' : '文件 / Diff'}
             </button>
           )}
         </div>
@@ -580,10 +566,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         className={`aha-timeline ${compact ? 'compact' : ''}`}
       >
         {derived.items.length === 0 && (
-          <div style={{ color: 'var(--aha-fg-3)', textAlign: 'center', marginTop: 32, fontSize: 12.5 }}>
-            {session.status === 'starting'
-              ? `正在启动 ${visual.label}…`
-              : `已连接 ${visual.label}（${headerModelText}），在下方输入指令，支持 @文件 和 /斜杠命令。`}
+          <div className="aha-chat-empty">
+            <Icon name="message" size={21} />
+            <strong>{session.status === 'starting' ? `正在启动 ${visual.label}…` : `与 ${visual.label} 对话`}</strong>
+            {session.status !== 'starting' && <span>输入指令，或用 @ 引用文件、用 / 调用命令。</span>}
           </div>
         )}
 
@@ -656,7 +642,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {inputText && (
                     <div>
                       <div className="aha-label" style={{ marginBottom: 3 }}>
-                        Input
+                        输入
                       </div>
                       <pre className="aha-tool-pre">{inputText}</pre>
                     </div>
@@ -664,7 +650,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {item.output && (
                     <div>
                       <div className="aha-label" style={{ marginBottom: 3 }}>
-                        Output
+                        输出
                       </div>
                       <pre className="aha-tool-pre">{item.output}</pre>
                     </div>
@@ -688,14 +674,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 className={`aha-approval-card ${item.resolved ? 'resolved' : ''}`}
               >
                 <div className="aha-approval-head">
-                  <span>{item.resolved ? '✓ 权限已处理' : '⚠ 请求权限批准'}：{item.title}</span>
+                  <span className="aha-approval-title">
+                    <Icon name={item.resolved ? 'check' : 'shield'} size={17} />{item.title}
+                  </span>
                   {item.resolved ? (
                     <span className={item.resolved.optionId ? 'aha-pill aha-pill-success' : 'aha-pill aha-pill-danger'}>
                       {resolvedOption}
                       {item.resolved.auto ? ' (自动)' : ''}
                     </span>
                   ) : (
-                    <span className="aha-pill aha-pill-warning">等待确认</span>
+                    <span className="aha-approval-status">待审批</span>
                   )}
                 </div>
 
@@ -733,17 +721,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           if (item.kind === 'plan') {
             return (
-              <div key={item.key} className="aha-plan-card">
-                <div className="aha-label">执行计划</div>
+            <div key={item.key} className="aha-plan-card">
+                <div className="aha-label aha-inline-icon"><Icon name="delegate" size={14} />执行计划</div>
                 {item.entries.map((entry, idx) => (
-                  <div key={idx} className="aha-plan-item">
-                    <span>
-                      {entry.status === 'completed'
-                        ? '✅'
-                        : entry.status === 'in_progress'
-                          ? '⏳'
-                          : '▫️'}
-                    </span>
+                  <div key={idx} className="aha-plan-item" data-status={entry.status}
+                    aria-label={`${entry.status === 'completed' ? '已完成' : entry.status === 'in_progress' ? '进行中' : '待执行'} · ${entry.content}`}>
+                    <Icon name={entry.status === 'completed' ? 'check' : entry.status === 'in_progress' ? 'play' : 'circle'} size={14} />
                     <span>{entry.content}</span>
                   </div>
                 ))}
@@ -754,16 +737,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
           return (
             <div
               key={item.key}
-              className={`aha-notice ${item.level === 'error' ? 'error' : ''}`}
+              className={`aha-notice aha-chat-notice ${item.level === 'error' ? 'error' : ''}`}
             >
-              {item.level === 'error' ? '❌ ' : 'ℹ️ '}
+              <Icon name="alert" size={15} />
               {item.message}
             </div>
           );
         })}
 
         {session.lastError && derived.items.every((i) => i.kind !== 'notice' || i.message !== session.lastError) && (
-          <div className="aha-notice error">❌ {session.lastError}</div>
+          <div className="aha-notice aha-chat-notice error"><Icon name="alert" size={15} />{session.lastError}</div>
         )}
       </div>
 
@@ -781,7 +764,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   applyPopupItem(item);
                 }}
               >
-                <span style={{ fontFamily: 'var(--aha-mono)' }}>{item.label}</span>
+                <span className="aha-inline-icon aha-mono"><Icon name={item.icon} size={14} />{item.label}</span>
                 {item.meta && (
                   <span style={{ color: 'var(--aha-fg-3)', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 220 }}>
                     {item.meta}
@@ -795,13 +778,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* Waiting-approval amber banner */}
         {isWaitingApproval && (
           <div className="aha-approval-banner">
-            <span>⚠ 等待权限确认 — 请先处理上方审批卡片</span>
+            <span className="aha-inline-icon"><Icon name="shield" size={15} />等待权限确认</span>
             <button
               type="button"
               className="aha-btn aha-btn-xs"
               onClick={scrollToPendingApproval}
             >
-              跳至审批 ↑
+              跳至审批<Icon name="arrow" size={13} />
             </button>
           </div>
         )}
@@ -809,15 +792,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* Queued model switch banner */}
         {session.pendingModelId && (
           <div className="aha-pending-model-banner">
-            <span>⏳ 下一轮使用 {pendingModelLabel}</span>
+            <span className="aha-inline-icon"><Icon name="clock" size={15} />下一轮使用 {pendingModelLabel}</span>
             <button
               type="button"
               className="aha-btn aha-btn-ghost aha-btn-xs"
               disabled={switchingModel}
               onClick={() => void handleCancelPendingModel()}
               title="取消预约的模型切换"
+              aria-label="取消预约的模型切换"
             >
-              ×
+              <Icon name="close" size={14} />
             </button>
           </div>
         )}
@@ -854,7 +838,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       onClick={() => void handleSendQueuedNow(item.id)}
                       title={isActiveTurn ? '中断当前轮次并立即发送此条' : '立即发送此条'}
                     >
-                      {isActiveTurn ? '⚡ 插队' : '发送'}
+                      {isActiveTurn ? <><Icon name="forward" size={13} />插队</> : '发送'}
                     </button>
                     <button
                       type="button"
@@ -872,7 +856,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       onClick={() => void handleRemoveQueued(item.id)}
                       title="移除此条排队消息"
                     >
-                      ×
+                      <Icon name="close" size={14} />
                     </button>
                   </div>
                 </div>
@@ -898,9 +882,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button
               type="button"
               className="aha-btn aha-btn-ghost aha-btn-xs"
+              aria-label="关闭模型切换提示"
               onClick={() => setModelSwitchError(null)}
             >
-              ✕
+              <Icon name="close" size={14} />
             </button>
           </div>
         )}
@@ -931,6 +916,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <textarea
             ref={inputRef}
             className="aha-composer-input"
+            aria-label="输入指令"
             rows={compact ? 2 : 3}
             value={draft}
             placeholder={
@@ -999,7 +985,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
             </div>
-            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <div className="aha-composer-actions">
               {isActiveTurn ? (
                 <>
                   <button
@@ -1008,7 +994,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     onClick={handleCancel}
                     disabled={cancelling}
                   >
-                    {cancelling ? '停止中…' : isWaitingApproval ? '停止' : '停止生成'}
+                    <Icon name="stop" size={14} />{cancelling ? '停止中…' : isWaitingApproval ? '停止' : '停止生成'}
                   </button>
                   {hasMessage && (
                     <>
@@ -1019,7 +1005,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         disabled={sending || images.busy}
                         title="当前轮次完成后自动发送 (Enter)"
                       >
-                        {sending ? '处理中…' : '排队 ↵'}
+                        <Icon name="clock" size={14} />{sending ? '处理中…' : '排队'}
                       </button>
                       <button
                         type="button"

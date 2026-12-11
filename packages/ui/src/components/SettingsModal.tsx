@@ -11,6 +11,7 @@ import type {
 import { agentVisual, formatRelativeTime, PERMISSION_MODES } from '../lib/agents.ts';
 import { ahaClient, type CustomAgentTestResult } from '../lib/client.ts';
 import { AgentDefaultsEditor } from './AgentDefaultsEditor.tsx';
+import { Icon } from './Icon.tsx';
 
 interface SettingsModalProps {
   open: boolean;
@@ -382,46 +383,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="aha-modal aha-modal-lg" role="dialog" aria-modal="true" aria-label="AHA 设置">
-        <div className="aha-modal-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 650, fontSize: 14 }}>⚙ Agent 与连接设置</span>
-            <div className="aha-tabs">
-              <button
-                type="button"
-                className={`aha-tab ${tab === 'custom' ? 'active' : ''}`}
-                onClick={() => setTab('custom')}
-              >
-                自定义 ACP ({customAgents.length})
-              </button>
-              <button
-                type="button"
-                className={`aha-tab ${tab === 'builtin' ? 'active' : ''}`}
-                onClick={() => setTab('builtin')}
-              >
-                内置 CLIs ({builtinAgents.filter((a) => a.installed).length}/{builtinAgents.length})
-              </button>
-              <button
-                type="button"
-                className={`aha-tab ${tab === 'process' ? 'active' : ''}`}
-                onClick={() => setTab('process')}
-                title="后台 Agent 进程空闲自动释放与唤醒策略"
-              >
-                ⚡ 进程{activeRunnerCount > 0 ? ` (${activeRunnerCount})` : ''}
-              </button>
-              <button
-                type="button"
-                className={`aha-tab ${tab === 'update' ? 'active' : ''}`}
-                onClick={() => setTab('update')}
-                title={updateAvailable ? '发现新版本，点击查看更新' : '检查与管理插件更新'}
-              >
-                🔄 更新
-                {updateAvailable && <span className="aha-update-dot inline" aria-label="发现新版本" />}
-              </button>
-            </div>
-          </div>
-          <button type="button" className="aha-btn aha-btn-ghost aha-btn-xs" onClick={onClose}>
-            ✕
+      <div className="aha-modal aha-modal-lg aha-settings-modal" role="dialog" aria-modal="true" aria-labelledby="aha-settings-title">
+        <div className="aha-modal-head aha-settings-head">
+          <h2 id="aha-settings-title"><Icon name="settings" size={19} />Agent 与连接设置</h2>
+          <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" aria-label="关闭设置" onClick={onClose}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="aha-view-tabs aha-settings-tabs" role="group" aria-label="设置分类">
+          <button type="button" aria-pressed={tab === 'custom'} onClick={() => setTab('custom')}>
+            <Icon name="delegate" size={15} />自定义 ACP ({customAgents.length})
+          </button>
+          <button type="button" aria-pressed={tab === 'builtin'} onClick={() => setTab('builtin')}>
+            <Icon name="terminal" size={15} />内置 CLI ({builtinAgents.filter((a) => a.installed).length}/{builtinAgents.length})
+          </button>
+          <button type="button" aria-pressed={tab === 'process'} onClick={() => setTab('process')}
+            title="后台 Agent 进程空闲自动释放与唤醒策略">
+            <Icon name="clock" size={15} />进程{activeRunnerCount > 0 ? ` (${activeRunnerCount})` : ''}
+          </button>
+          <button type="button" aria-pressed={tab === 'update'} onClick={() => setTab('update')}
+            title={updateAvailable ? '发现新版本，点击查看更新' : '检查与管理插件更新'}>
+            <Icon name="refresh" size={15} />更新
+            {updateAvailable && <span className="aha-update-dot inline" aria-label="发现新版本" />}
           </button>
         </div>
 
@@ -471,7 +454,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() => void handleOpenRepo(repoUrl)}
                       title={repoUrl}
                     >
-                      {repoLabel} ↗
+                      {repoLabel} <Icon name="external" size={12} />
                     </button>
                   </div>
                   <div className="aha-update-meta-row">
@@ -594,7 +577,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       检查中…
                     </>
                   ) : (
-                    '🔍 检查更新'
+                    <><Icon name="search" size={14} />检查更新</>
                   )}
                 </button>
                 <button
@@ -614,7 +597,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       正在更新…
                     </>
                   ) : (
-                    '⬇ 立即手动更新'
+                    <><Icon name="refresh" size={14} />立即手动更新</>
                   )}
                 </button>
                 <span style={{ fontSize: 11.5, color: 'var(--aha-fg-3)', marginLeft: 'auto' }}>
@@ -642,20 +625,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   disabled={releasingIdle || activeRunnerCount === 0}
                   onClick={() => void handleReleaseIdleClick()}
                 >
-                  {releasingIdle ? '释放中…' : '💤 释放全部空闲进程'}
+                  <Icon name="moon" size={14} />{releasingIdle ? '释放中…' : '释放全部空闲进程'}
                 </button>
               </div>
 
               <div className="aha-settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <span style={{ fontWeight: 550, fontSize: 12.5 }}>空闲自动休眠释放时长</span>
+                    <label htmlFor="aha-idle-timeout" style={{ fontWeight: 550, fontSize: 12.5 }}>空闲自动休眠释放时长</label>
                     <span style={{ fontSize: 11.5, color: 'var(--aha-fg-3)' }}>
                       超过该时长无新消息或事件活动的会话，将自动释放底层子进程，下次发消息时自动唤醒。
                     </span>
                   </div>
                   <select
                     className="aha-select"
+                    id="aha-idle-timeout"
                     value={String(processSettings.idleTimeoutMinutes)}
                     onChange={(e) => {
                       const val = Number(e.target.value);
@@ -695,24 +679,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           ) : tab === 'builtin' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                }}
-              >
-                <span style={{ fontSize: 12, color: 'var(--aha-fg-2)' }}>
+              <div className="aha-settings-row">
+                <span className="aha-settings-description">
                   探测本地 CLI。启动默认值保存在 AHA 中。
                 </span>
                 <button
                   type="button"
-                  className="aha-btn aha-btn-sm"
+                  className="aha-btn aha-btn-ghost aha-btn-sm"
                   disabled={probingAll}
                   onClick={() => void handleProbeAll()}
                 >
-                  {probingAll ? '探测中…' : '↻ 全部重新探测'}
+                  <Icon name="refresh" size={15} />{probingAll ? '探测中…' : '全部重新探测'}
                 </button>
               </div>
 
@@ -721,35 +698,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   const v = agentVisual(a.id, a.name);
                   const modelCount = a.models.filter((m) => m.id !== 'default').length;
                   return (
-                    <div key={a.id} className="aha-settings-card">
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div key={a.id} className="aha-settings-card aha-settings-agent">
+                      <div className="aha-settings-row">
+                        <div className="aha-settings-agent-name">
                           <span
                             className="aha-dot"
                             style={{ background: a.installed ? v.color : 'var(--aha-fg-3)' }}
                           />
-                          <span style={{ fontWeight: 600 }}>{a.name}</span>
-                          <span className="aha-pill">{a.id}</span>
-                          <span className="aha-pill">{a.protocol}</span>
-                          <span className={`aha-pill ${a.installed ? 'aha-pill-success' : ''}`}>
+                          <strong>{a.name}</strong>
+                          <span className={`aha-settings-state ${a.installed && !a.probing ? 'ready' : ''}`}>
                             {a.installed ? (a.probing ? '探测中…' : '已安装') : '未安装'}
                           </span>
                         </div>
                         {a.installed && (
                           <button
                             type="button"
-                            className="aha-btn aha-btn-xs"
+                            className="aha-btn aha-btn-ghost aha-btn-xs"
                             disabled={a.probing}
                             onClick={() => void onProbeAgent(a.id)}
                           >
-                            {a.probing ? '探测中…' : '↻ 刷新'}
+                            <Icon name="refresh" size={14} />{a.probing ? '探测中…' : '刷新'}
                           </button>
                         )}
                       </div>
-                      <div style={{ fontSize: 11.5, color: 'var(--aha-fg-3)', display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-                        {a.version && <span>版本: {a.version}</span>}
-                        {a.installed && <span>模型: {modelCount} 个基础模型</span>}
-                        {a.installed && a.commands.length > 0 && <span>斜杠命令: {a.commands.length}</span>}
+                      <div className="aha-settings-agent-meta">
+                        <span className="aha-mono">{a.id} · {a.protocol}</span>
+                        {a.version && <span>{a.version}</span>}
+                        {a.installed && <span>{modelCount} 个基础模型</span>}
+                        {a.installed && a.commands.length > 0 && <span>{a.commands.length} 个斜杠命令</span>}
                         {a.launch && <span className="aha-mono">{a.launch}</span>}
                       </div>
                       {a.probeError && (
@@ -768,7 +744,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               {/* Existing Custom Agents */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div className="aha-settings-row">
                   <span className="aha-label">已配置的自定义 ACP Agents ({customAgents.length})</span>
                   {editingId && (
                     <button
@@ -776,7 +752,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="aha-btn aha-btn-ghost aha-btn-xs"
                       onClick={resetForm}
                     >
-                      + 新增自定义 Agent
+                      <Icon name="newChat" size={14} />新增自定义 Agent
                     </button>
                   )}
                 </div>
@@ -794,26 +770,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       return (
                         <div
                           key={cfg.id}
-                          className={`aha-settings-card ${editingId === cfg.id ? 'active' : ''}`}
+                          className={`aha-settings-card aha-settings-agent ${editingId === cfg.id ? 'active' : ''}`}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                          <div className="aha-settings-row">
+                            <div className="aha-settings-agent-name">
                               <span className="aha-dot" style={{ background: v.color }} />
-                              <span style={{ fontWeight: 600 }}>{cfg.name}</span>
-                              <span className="aha-pill">{cfg.id}</span>
+                              <strong>{cfg.name}</strong>
+                              <span className="aha-settings-state aha-mono">{cfg.id}</span>
                               {desc?.installed && (
-                                <span className="aha-pill aha-pill-success">
-                                  {modelCount} 模型
+                                <span className="aha-settings-state ready">
+                                  {modelCount} 个模型
                                 </span>
                               )}
                             </div>
-                            <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                            <div className="aha-settings-row-actions">
                               <button
                                 type="button"
-                                className="aha-btn aha-btn-xs"
+                                className="aha-btn aha-btn-ghost aha-btn-xs"
                                 onClick={() => loadIntoForm(cfg)}
                               >
-                                编辑
+                                <Icon name="edit" size={13} />编辑
                               </button>
                               <button
                                 type="button"
@@ -821,11 +797,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 disabled={deletingId === cfg.id}
                                 onClick={() => void handleDelete(cfg.id)}
                               >
-                                {deletingId === cfg.id ? '删除中…' : '删除'}
+                                <Icon name="trash" size={13} />{deletingId === cfg.id ? '删除中…' : '删除'}
                               </button>
                             </div>
                           </div>
-                          <div className="aha-mono" style={{ fontSize: 11.5, color: 'var(--aha-fg-3)' }}>
+                          <div className="aha-settings-agent-meta aha-mono">
                             {cfg.command} {(cfg.args ?? []).join(' ')}
                           </div>
                           {desc && <AgentDefaultsEditor agent={desc} modelPrefs={modelPrefs} onFavorite={onFavorite}
@@ -839,10 +815,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* Add / Edit Custom Agent Form */}
               <form className="aha-settings-form" onSubmit={(e) => void handleSave(e)}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ fontWeight: 650, fontSize: 13 }}>
-                    {editingId ? `编辑自定义 Agent: ${editingId}` : '添加自定义 ACP Agent'}
-                  </span>
+                <div className="aha-settings-row">
+                  <strong>{editingId ? `编辑自定义 Agent · ${editingId}` : '添加自定义 ACP Agent'}</strong>
                   {editingId && (
                     <button
                       type="button"
@@ -856,18 +830,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="aha-form-row">
                   <div className="aha-field">
-                    <label className="aha-label">显示名称 (Display Name)</label>
+                    <label className="aha-label" htmlFor="aha-custom-agent-name">显示名称 (Display Name)</label>
                     <input
                       className="aha-input"
+                      id="aha-custom-agent-name"
                       value={name}
                       onChange={(e) => handleNameChange(e.target.value)}
                       placeholder="例如：My ACP Agent"
                     />
                   </div>
                   <div className="aha-field">
-                    <label className="aha-label">唯一 ID (自动生成)</label>
+                    <label className="aha-label" htmlFor="aha-custom-agent-id">唯一 ID (自动生成)</label>
                     <input
                       className="aha-input aha-mono"
+                      id="aha-custom-agent-id"
                       value={id}
                       disabled={Boolean(editingId)}
                       onChange={(e) => {
@@ -881,18 +857,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="aha-form-row">
                   <div className="aha-field">
-                    <label className="aha-label">可执行命令或路径 (Command)</label>
+                    <label className="aha-label" htmlFor="aha-custom-agent-command">可执行命令或路径 (Command)</label>
                     <input
                       className="aha-input aha-mono"
+                      id="aha-custom-agent-command"
                       value={command}
                       onChange={(e) => setCommand(e.target.value)}
                       placeholder="例如：opencode 或 C:\tools\agent.exe"
                     />
                   </div>
                   <div className="aha-field">
-                    <label className="aha-label">启动参数 (Args，空格分隔)</label>
+                    <label className="aha-label" htmlFor="aha-custom-agent-args">启动参数 (Args，空格分隔)</label>
                     <input
                       className="aha-input aha-mono"
+                      id="aha-custom-agent-args"
                       value={argsText}
                       onChange={(e) => setArgsText(e.target.value)}
                       placeholder="例如：acp 或 --acp --stdio"
@@ -902,9 +880,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="aha-form-row">
                   <div className="aha-field">
-                    <label className="aha-label">额外环境变量 (可选，每行 KEY=VALUE)</label>
+                    <label className="aha-label" htmlFor="aha-custom-agent-env">额外环境变量 (可选，每行 KEY=VALUE)</label>
                     <textarea
                       className="aha-textarea aha-mono"
+                      id="aha-custom-agent-env"
                       rows={3}
                       value={envText}
                       onChange={(e) => setEnvText(e.target.value)}
@@ -917,9 +896,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   <div className="aha-field">
-                    <label className="aha-label">普通会话权限（未配置启动默认值时）</label>
+                    <label className="aha-label" htmlFor="aha-custom-agent-permission">普通会话权限（未配置启动默认值时）</label>
                     <select
                       className="aha-select"
+                      id="aha-custom-agent-permission"
                       value={defaultPermissionMode}
                       onChange={(e) => setDefaultPermissionMode(e.target.value as PermissionMode)}
                     >
@@ -939,7 +919,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {testResult.ok ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                         <div style={{ fontWeight: 600 }}>
-                          ✓ ACP 握手成功
+                          <Icon name="check" size={14} /> ACP 握手成功
                           {testResult.agentInfo?.name
                             ? ` — ${testResult.agentInfo.name}${
                                 testResult.agentInfo.version ? ` (${testResult.agentInfo.version})` : ''
@@ -953,7 +933,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         <div style={{ fontWeight: 600 }}>
-                          ✕ ACP 连接测试失败：{testResult.error || '未知错误'}
+                          <Icon name="alert" size={14} /> ACP 连接测试失败 · {testResult.error || '未知错误'}
                         </div>
                         {testResult.stderrTail && (
                           <pre className="aha-tool-pre" style={{ maxHeight: 110, marginTop: 2 }}>
@@ -965,14 +945,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div className="aha-settings-row">
                   <button
                     type="button"
                     className="aha-btn aha-btn-sm"
                     disabled={testing || !command.trim()}
                     onClick={() => void handleTest()}
                   >
-                    {testing ? '正在测试 ACP 握手…' : '⚡ 测试 ACP 连接'}
+                    <Icon name="terminal" size={14} />{testing ? '正在测试 ACP 握手…' : '测试 ACP 连接'}
                   </button>
                   <button
                     type="submit"

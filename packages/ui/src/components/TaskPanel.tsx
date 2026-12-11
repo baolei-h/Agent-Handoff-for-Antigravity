@@ -4,7 +4,8 @@ import type { AgentDescriptor, ModelPrefs, NativeSessionInfo, PermissionMode, Se
 import type { ManagedTask, TaskActivity, TaskMessage, TaskModel, TaskResult, TaskStatus, TaskSummary } from '../../../daemon/task-types.ts';
 import { ahaClient } from '../lib/client.ts';
 import { ModelPicker } from './ModelPicker.tsx';
-import type { RunInput, RunRole, RunView } from '../../../shared/run-types.ts';
+import type { RunInput, RunNode, RunRole, RunView } from '../../../shared/run-types.ts';
+import { BrandMark, Icon } from './Icon.tsx';
 
 interface Props {
   agents: AgentDescriptor[];
@@ -18,6 +19,8 @@ interface Props {
   taskHint?: string;
   runHint?: string;
   listHost?: HTMLElement | null;
+  headerActions?: React.ReactNode;
+  onListNavigate?: () => void;
   onFavorite: (agentId: string, modelId: string, favorite: boolean) => Promise<void>;
   onProbe: (agentId: string) => Promise<void>;
   onToast: (message: string) => void;
@@ -45,6 +48,43 @@ const activityLabels: Record<string, string> = {
   cancelled: '已中断', canceled: '已中断', end_turn: '已完成', success: '已完成',
 };
 type Approval = Extract<StreamEvent, { type: 'approval_request' }>;
+
+const statusIcons: Record<string, React.ComponentProps<typeof Icon>['name']> = {
+  queued: 'clock', running: 'play', waiting_approval: 'shield', cancelling: 'stop',
+  succeeded: 'check', failed: 'alert', timed_out: 'clock', interrupted: 'stop', blocked: 'alert',
+};
+
+function TaskStatusIcon({ status }: { status: string }) {
+  return <span className="aha-task-status-icon" data-status={status}><Icon name={statusIcons[status] ?? 'circle'} /></span>;
+}
+
+function nodeLabel(node: RunNode) {
+  return node.role === 'analysis' ? `分析 ${node.id.split('-').at(-1)}` : roles[node.role];
+}
+
+function RunProgress({ run, taskId }: { run: RunView; taskId?: string }) {
+  if (run.kind === 'parallel') {
+    const analyses = run.nodes.filter(({ role }) => role === 'analysis');
+    const completed = analyses.filter(({ status }) => status === 'succeeded').length;
+    const summary = run.nodes.find(({ role }) => role === 'summary');
+    return <div className="aha-run-progress" role="group" aria-label="协作进度">
+      <span><Icon name="delegate" />分析 {completed}/{analyses.length}</span>
+      {summary && <span><TaskStatusIcon status={summary.status} />汇总 · {stateLabel(summary.status)}</span>}
+    </div>;
+  }
+  return <ol className="aha-run-steps" aria-label="协作进度">
+    {run.nodes.map((node) => {
+      const current = taskId ? node.taskId === taskId
+        : ['queued', 'running', 'waiting_approval', 'cancelling'].includes(node.status);
+      return <li key={node.id} aria-current={current ? 'step' : undefined}>
+        <div className="aha-run-step">
+          <TaskStatusIcon status={node.status} />
+          <span><strong>{nodeLabel(node)}</strong><small>{stateLabel(node.status)}</small></span>
+        </div>
+      </li>;
+    })}
+  </ol>;
+}
 
 function activityText(event: StreamEvent, toolTitles: ReadonlyMap<string, string>): string {
   switch (event.type) {
@@ -77,7 +117,7 @@ async function taskCall<T>(name: string, body: unknown): Promise<T> {
 }
 
 export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, source, native, compose,
-  taskHint, runHint, listHost, onFavorite, onProbe, onToast }: Props) {
+  taskHint, runHint, listHost, headerActions, onListNavigate, onFavorite, onProbe, onToast }: Props) {
   const [page, setPage] = useState<TaskPage>();
   const [history, setHistory] = useState<ManagedTask[]>([]);
   const [cursor, setCursor] = useState<number | null>();
@@ -111,6 +151,8 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   const rows = [...page?.tasks ?? [], ...history.filter((item) => !page?.tasks.some((task) => task.taskId === item.taskId))];
   const task = rows.find((item) => item.taskId === selected) ?? (focusedTask?.taskId === selected ? focusedTask : undefined);
   const run = runs.find((item) => item.runId === runId);
+  const linkedRun = task ? runs.find((item) => item.nodes.some((node) => node.taskId === task.taskId)) : undefined;
+  const linkedNode = linkedRun?.nodes.find((node) => node.taskId === task?.taskId);
   const inRun = new Set(runs.flatMap((item) => item.nodes.map((node) => node.taskId)));
   const scope = native ? nativeId : source;
   const scoped = (item: { cwd: string; sourceSessionId: string }) =>
@@ -122,6 +164,7 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
     (tab === 'history' ? item.latestForSession && Boolean(item.finishedAt)
       : scoped(item) && !item.archived && (!item.finishedAt || item.taskId === selected)));
   const session = sessions.find((item) => item.id === task?.sessionId);
+  const taskAgent = agents.find((item) => item.id === task?.agentId);
   const done = Boolean(task?.finishedAt);
   const allowed = page?.settings.workspaceRoots.some((root) => inWorkspace(root, workspace));
   const [events, setEvents] = useState<StoredEvent[]>([]);
@@ -269,39 +312,72 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   };
   const selectRun = (id: string) => { setRunId(id); setSelected(''); setCreating(false); };
   const selectTask = (id: string) => { setSelected(id); setCreating(false); };
+  const canInterrupt = task && !done && task.status !== 'queued';
+  const sendDisabled = busy || !follow.trim();
+  const interruptDisabled = sendDisabled || detail?.messages.some(({ status }) => status === 'interrupting');
   const list = (
     <div className="aha-task-list">
-      <div className="aha-sidebar-actions">
-        {!listHost && <button className="aha-btn aha-btn-primary aha-btn-sm" onClick={() => { setParent(undefined); setCreating(true); }}>+ 委派任务</button>}
-        <button className="aha-btn aha-btn-sm" aria-pressed={tab === 'current'} onClick={() => setTab('current')}>当前运行</button>
-        <button className="aha-btn aha-btn-sm" aria-pressed={tab === 'history'} onClick={() => setTab('history')}>历史会话</button>
+      <div className="aha-view-tabs" role="group" aria-label="任务范围">
+        <button type="button" aria-pressed={tab === 'current'} onClick={() => setTab('current')}>当前运行</button>
+        <button type="button" aria-pressed={tab === 'history'} onClick={() => setTab('history')}>历史会话</button>
       </div>
-      {groupRows.map((item) => <button className={`aha-task-row ${runId === item.runId ? 'active' : ''}`} type="button"
-        key={item.runId} title={item.title} onClick={() => selectRun(item.runId)}>
-        <span>{item.kind === 'parallel' ? '分析与汇总' : '实现 → 审查 → 验证'} · {stateLabel(item.status)}</span>
-        <small>{item.nodes.filter((step) => step.status === 'succeeded').length}/{item.nodes.length} · {item.title}</small>
-      </button>)}
-      {taskRows.map((item) => (
-        <button key={item.taskId} title={`${item.cwd}\n来源 ${item.sourceSessionId}`} type="button"
-          className={`aha-task-row ${selected === item.taskId && !creating ? 'active' : ''}`}
-          onClick={() => { setRunId(''); selectTask(item.taskId); }}>
-          <span>{item.archived ? '已归档 · ' : ''}{labels[item.status]} · {agents.find((a) => a.id === item.agentId)?.name ?? item.agentId}</span>
-          <small>{item.effectiveModel ?? item.modelId} · {item.taskId.slice(0, 8)}{item.pendingApprovals ? ` · ${item.pendingApprovals} 项待审` : ''}</small>
-        </button>
-      ))}
-      {tab === 'history' && (cursor ?? (cursor === undefined ? page?.nextCursor : null)) && <button className="aha-btn aha-btn-sm" onClick={() => void action(async () => {
-        const data = await ahaClient.api<TaskPage>('GET', `/api/tasks?before=${cursor ?? page?.nextCursor}`);
-        setHistory((old) => [...old, ...data.tasks]);
-        setCursor(data.nextCursor);
-      })}>更多任务</button>}
-      {page && !taskRows.length && !groupRows.length && <small>{tab === 'current' ? '当前没有子任务运行' : '暂无历史会话'}</small>}
+      <div className="aha-task-rows">
+        {groupRows.map((item) => {
+          const status = item.status === 'running' && item.nodes.some((node) => node.pendingApprovals > 0)
+            ? 'waiting_approval' : item.status;
+          const completed = item.nodes.filter((node) => node.status === 'succeeded').length;
+          return (
+            <button className="aha-task-row" type="button" key={item.runId} title={item.title}
+              aria-current={!creating && (linkedRun ?? run)?.runId === item.runId ? 'true' : undefined}
+              onClick={() => { selectRun(item.runId); onListNavigate?.(); }}>
+              <TaskStatusIcon status={status} />
+              <span className="aha-task-row-copy">
+                <strong>{item.title || (item.kind === 'parallel' ? '分析与汇总' : '实现 → 审查 → 验证')}</strong>
+                <small>{stateLabel(status)} · {completed}/{item.nodes.length} 节点</small>
+              </span>
+            </button>
+          );
+        })}
+        {taskRows.map((item) => (
+          <button key={item.taskId} title={`${item.cwd}\n来源 ${item.sourceSessionId}`} type="button"
+            className="aha-task-row" aria-current={selected === item.taskId && !creating ? 'true' : undefined}
+            onClick={() => { setRunId(''); selectTask(item.taskId); onListNavigate?.(); }}>
+            <TaskStatusIcon status={item.status} />
+            <span className="aha-task-row-copy">
+              <strong>{agents.find((a) => a.id === item.agentId)?.name ?? item.agentId} · {item.effectiveModel ?? item.modelId}</strong>
+              <small>{item.archived ? '已归档 · ' : ''}{labels[item.status]} · {item.taskId.slice(0, 8)}{item.pendingApprovals ? ` · ${item.pendingApprovals} 项待审` : ''}</small>
+            </span>
+          </button>
+        ))}
+        {tab === 'history' && (cursor ?? (cursor === undefined ? page?.nextCursor : null)) && <button className="aha-btn aha-btn-ghost aha-btn-sm" onClick={() => void action(async () => {
+          const data = await ahaClient.api<TaskPage>('GET', `/api/tasks?before=${cursor ?? page?.nextCursor}`);
+          setHistory((old) => [...old, ...data.tasks]);
+          setCursor(data.nextCursor);
+        })}>更多任务</button>}
+        {page && !taskRows.length && !groupRows.length && <small className="aha-task-empty">{tab === 'current' ? '当前没有子任务运行' : '暂无历史会话'}</small>}
+      </div>
     </div>
   );
 
   return (
-    <section className="aha-task-panel">
-      {listHost ? createPortal(list, listHost) : list}
-      {error && <div className="aha-notice error" role="alert">{error}</div>}
+    <section className="aha-task-panel" aria-label="子任务">
+      <header className="aha-task-header">
+        <div className="aha-task-breadcrumb">
+          {native && <BrandMark size={22} />}
+          <span>子任务</span>
+          {!creating && (linkedRun || run) && <>
+            <Icon name="chevron" size={12} />
+            {linkedRun ? <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm"
+              aria-label="返回协作运行" onClick={() => selectRun(linkedRun.runId)}>协作运行</button> : <span>协作运行</span>}
+          </>}
+        </div>
+        {native && <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm"
+          onClick={() => { setParent(undefined); setCreating(true); }}><Icon name="delegate" />委派任务</button>}
+        {headerActions}
+      </header>
+      {listHost ? createPortal(list, listHost) : native ? list : null}
+      <div className="aha-task-scroll">
+      {error && <div className="aha-task-form"><div className="aha-notice error" role="alert">{error}</div></div>}
       {creating ? (
         <form className="aha-task-form" onSubmit={(e) => {
           e.preventDefault();
@@ -325,7 +401,7 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
             setPrompt(''); setRequestId(crypto.randomUUID()); setRunId(''); setTab('current'); selectTask(next.taskId);
           });
         }}>
-          <h2>委派任务</h2>
+          <h2 className="aha-task-title">委派任务</h2>
           {!parent && <label>流程<select className="aha-input" value={mode} onChange={(e) => {
             setMode(e.target.value as typeof mode); setRequestId(crypto.randomUUID());
           }}><option value="single">单个任务</option><option value="parallel">并行分析后汇总</option><option value="pipeline">实现 → 审查 → 验证</option></select></label>}
@@ -371,46 +447,73 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           <button className="aha-btn aha-btn-primary" disabled={busy || !agent || !allowed || !prompt.trim()}>派发任务</button>
         </form>
       ) : task ? (
-        <div className="aha-task-form">
-          {run && <button className="aha-btn aha-btn-sm" onClick={() => selectRun(run.runId)}>返回协作运行</button>}
-          <h2>{agents.find((a) => a.id === task.agentId)?.name ?? task.agentId} · {labels[task.status]}</h2>
-          <small>{task.taskId} · {task.permissionMode}</small>
-          <small>{task.cwd} · 来源 {task.sourceSessionId}</small>
-          <small>所选模型 {task.modelId}{task.effort ? ` · ${task.effort}` : ''} · 实际模型 {
-            task.effectiveModel ?? (!done ? session?.effectiveModel : undefined) ?? '等待 Agent 上报'
-          }{task.effectiveEffort ? ` · ${task.effectiveEffort}` : ''}{task.startedAt ? ` · ${Math.round(((task.finishedAt ?? Date.now()) - task.startedAt) / 1000)} 秒` : ''}</small>
+        <div className="aha-task-form aha-task-detail">
+          <div className="aha-task-heading">
+            <h2 className="aha-task-title">{linkedRun?.title || taskAgent?.name || task.agentId}</h2>
+            {!done && <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm"
+              disabled={busy || task.status === 'cancelling'}
+              onClick={() => void action(async () => { await taskCall('aha_task_cancel', { taskId: task.taskId }); })}>
+              <Icon name="stop" size={14} />取消任务
+            </button>}
+          </div>
+          {linkedRun && <RunProgress run={linkedRun} taskId={task.taskId} />}
+          <div className="aha-task-meta">
+            <span className="aha-task-state">
+              <TaskStatusIcon status={task.status} />
+              {linkedNode && <span>{nodeLabel(linkedNode)} · {taskAgent?.name ?? task.agentId}</span>}
+              <strong>{labels[task.status]}</strong>
+            </span>
+            <small>{task.permissionMode}{task.startedAt ? ` · ${Math.round(((task.finishedAt ?? Date.now()) - task.startedAt) / 1000)} 秒` : ''}</small>
+          </div>
+          <div className="aha-task-config">
+            {task.latestForSession && <div className="aha-task-model">
+              <span>{task.status === 'queued' ? '本轮模型' : '下一轮模型'}</span>
+              <ModelPicker agent={taskAgent} modelPrefs={modelPrefs}
+                modelId={task.nextModel?.modelId ?? task.modelId} effort={task.nextModel ? task.nextModel.effort : task.effort}
+                onToggleFavorite={onFavorite} onProbeAgent={onProbe} disabled={busy}
+                onChange={(model, level) => action(async () => { await ahaClient.api('PATCH', '/api/tasks/model', { taskId: task.taskId, modelId: model, effort: level }); })} />
+            </div>}
+            <details className="aha-task-facts">
+              <summary><Icon name="chevron" size={12} />任务信息</summary>
+              <dl>
+                <dt>所选模型</dt><dd>{task.modelId}{task.effort ? ` · ${task.effort}` : ''}</dd>
+                <dt>实际模型</dt><dd>{task.effectiveModel ?? (!done ? session?.effectiveModel : undefined) ?? '等待 Agent 上报'}{task.effectiveEffort ? ` · ${task.effectiveEffort}` : ''}</dd>
+                <dt>工作目录</dt><dd>{task.cwd}</dd>
+                <dt>来源会话</dt><dd>{task.sourceSessionId}</dd>
+                <dt>任务 ID</dt><dd>{task.taskId}</dd>
+              </dl>
+            </details>
+          </div>
           {((task.modelId !== 'default' && task.effectiveModel && task.effectiveModel !== task.modelId) ||
             (task.effort && task.effectiveEffort && task.effectiveEffort !== task.effort)) &&
             <div className="aha-notice">Agent 上报的模型或思考强度与所选配置不同。</div>}
-          {task.latestForSession && <label>{task.status === 'queued' ? '本轮模型' : '下一轮模型'}
-            <ModelPicker agent={agents.find((a) => a.id === task.agentId)} modelPrefs={modelPrefs}
-              modelId={task.nextModel?.modelId ?? task.modelId} effort={task.nextModel ? task.nextModel.effort : task.effort}
-              onToggleFavorite={onFavorite} onProbeAgent={onProbe} disabled={busy}
-              onChange={(model, level) => action(async () => { await ahaClient.api('PATCH', '/api/tasks/model', { taskId: task.taskId, modelId: model, effort: level }); })} />
-          </label>}
           {approvals.map((approval) => (
-            <div className="aha-notice" key={approval.id}>
-              <strong>{approval.title}</strong>
-              {approval.input !== undefined && <pre>{JSON.stringify(approval.input, null, 2)}</pre>}
-              {approval.options.map((option) => <button key={option.id} className="aha-btn aha-btn-sm" disabled={busy}
-                onClick={() => void action(() => ahaClient.approveAction(task.sessionId, approval.id, option.id))}>{option.name}</button>)}
-              <button className="aha-btn aha-btn-sm" disabled={busy} onClick={() => void action(() => ahaClient.approveAction(task.sessionId, approval.id, null))}>拒绝</button>
-            </div>
+            <section className="aha-task-approval" key={approval.id} aria-label="待审批">
+              <div className="aha-task-approval-title">
+                <Icon name="shield" size={18} /><strong>{approval.title}</strong>
+              </div>
+              {approval.input !== undefined && <pre>{typeof approval.input === 'string' ? approval.input : JSON.stringify(approval.input, null, 2)}</pre>}
+              <div className="aha-task-actions">
+                <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" disabled={busy}
+                  onClick={() => void action(() => ahaClient.approveAction(task.sessionId, approval.id, null))}>拒绝</button>
+                {approval.options.map((option) => <button type="button" key={option.id} disabled={busy}
+                  className={`aha-btn aha-btn-sm ${option.kind === 'allow_once' ? 'aha-btn-primary' : ''}`}
+                  onClick={() => void action(() => ahaClient.approveAction(task.sessionId, approval.id, option.id))}>{option.name}</button>)}
+              </div>
+            </section>
           ))}
-          {!done && <button className="aha-btn" disabled={busy || task.status === 'cancelling'}
-            onClick={() => void action(async () => { await taskCall('aha_task_cancel', { taskId: task.taskId }); })}>取消任务</button>}
-          {done && task.latestForSession && <div className="aha-sidebar-actions">
-            <button className="aha-btn aha-btn-sm" disabled={busy} onClick={() => void action(async () => {
+          {done && task.latestForSession && <div className="aha-task-actions">
+            <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" disabled={busy} onClick={() => void action(async () => {
               await taskCall('session', { sessionId: task.sessionId, action: task.archived ? 'restore' : 'archive' });
               setHistory([]); setCursor(undefined); setTab(task.archived ? 'current' : 'history');
-            })}>{task.archived ? '取消归档' : '归档会话'}</button>
-            <button className="aha-btn aha-btn-sm" disabled={busy} onClick={() => {
+            })}><Icon name="archive" size={14} />{task.archived ? '取消归档' : '归档会话'}</button>
+            <button type="button" className={`aha-btn aha-btn-sm ${confirmDelete ? 'aha-btn-danger' : 'aha-btn-ghost'}`} disabled={busy} onClick={() => {
               if (!confirmDelete) { setConfirmDelete(true); return; }
               void action(async () => {
                 await taskCall('session', { sessionId: task.sessionId, action: 'delete' });
                 setHistory([]); setCursor(undefined); setSelected('');
               });
-            }}>{confirmDelete ? '确认删除会话' : '删除会话'}</button>
+            }}><Icon name="trash" size={14} />{confirmDelete ? '确认删除会话' : '删除会话'}</button>
           </div>}
           {result?.error && <div className="aha-notice error">{result.error}</div>}
           {done && result?.error && <button className="aha-btn aha-btn-sm" onClick={() => {
@@ -423,35 +526,27 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
             setRequestId(crypto.randomUUID());
             setCreating(true);
           }}>在新会话续跑</button>}
-          {(done ? task.latestForSession && Boolean(session) : task.status !== 'cancelling') &&
-            <form className="aha-task-form" onSubmit={(e) => { e.preventDefault(); sendFollow(false); }}>
-              <label>{done ? '续接消息' : '补充指令'}<textarea className="aha-input" rows={3} required value={follow}
-                maxLength={32768} disabled={busy}
-                onChange={(e) => { setFollow(e.target.value); setFollowId(crypto.randomUUID()); }} /></label>
-              <div className="aha-sidebar-actions">
-                <button className="aha-btn aha-btn-primary" disabled={busy || !follow.trim()}>{done ? '继续会话' : '排队发送'}</button>
-                {!done && task.status !== 'queued' && <button className="aha-btn" type="button"
-                  disabled={busy || !follow.trim() || detail?.messages.some(({ status }) => status === 'interrupting')}
-                  onClick={() => sendFollow(true)}>中断并发送</button>}
-              </div>
-              {!done && <small>排队消息在当前轮结束后发送。优先指令会请求停止当前轮，并在同一会话发送。</small>}
-            </form>}
-          {detail?.messages.length ? <section className="aha-task-activity">
-            <strong>补充指令</strong>
+          {detail?.messages.length ? <section className="aha-task-queue">
+            <h3><Icon name="message" size={15} />补充指令记录</h3>
             <ul>{detail.messages.map((message) => (
-              <li key={message.messageId}><small>{messageLabels[message.status]}</small>
-                <div>{message.text}</div>
-                {message.status === 'queued' && <button className="aha-btn aha-btn-sm" disabled={busy}
+              <li key={message.messageId}>
+                <span><small>{messageLabels[message.status]}</small><span className="aha-task-message">{message.text}</span></span>
+                {message.status === 'queued' && <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" disabled={busy}
                   onClick={() => void action(() => taskCall('aha_task_withdraw', { taskId: task.taskId, messageId: message.messageId }))}>撤回</button>}
               </li>
             ))}</ul>
           </section> : null}
           {activityError && <div className="aha-notice error" role="alert">{activityError}</div>}
           {events.length > 0 && <details open={!done} className="aha-task-activity">
-            <summary>活动与阶段汇报</summary>
+            <summary><Icon name="chevron" size={13} />活动与阶段汇报</summary>
             <ul>{[...events].reverse().map(({ seq, ts, event }) => (
-              <li key={seq}><small>{new Date(ts).toLocaleTimeString()}{event.type === 'task_progress' ? ' · 阶段汇报' : event.type === 'plan' ? ' · 执行计划' : ''}</small>
-                <div>{activityText(event, toolTitles)}</div>
+              <li key={seq}>
+                <time dateTime={new Date(ts).toISOString()}>{new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })}</time>
+                <div>
+                  {event.type === 'task_progress' && <small>阶段汇报</small>}
+                  {event.type === 'plan' && <small>执行计划</small>}
+                  {activityText(event, toolTitles)}
+                </div>
               </li>
             ))}</ul>
           </details>}
@@ -464,29 +559,82 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
             })}>发送结论到原生对话</button>}
         </div>
       ) : run ? (
-        <div className="aha-task-form">
-          <h2>{run.kind === 'parallel' ? '并行分析后汇总' : '实现 → 审查 → 验证'} · {stateLabel(run.status)}</h2>
-          <p>{run.title}</p>
-          {run.status === 'running' && <button className="aha-btn aha-btn-sm" disabled={busy}
-            onClick={() => void action(() => ahaClient.api('POST', '/api/runs/aha_run_cancel', { runId: run.runId }))}>取消整组</button>}
+        <div className="aha-task-form aha-task-detail">
+          <div className="aha-task-heading">
+            <h2 className="aha-task-title">{run.title || (run.kind === 'parallel' ? '并行分析后汇总' : '实现 → 审查 → 验证')}</h2>
+            {run.status === 'running' && <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" disabled={busy}
+              onClick={() => void action(() => ahaClient.api('POST', '/api/runs/aha_run_cancel', { runId: run.runId }))}>
+              <Icon name="stop" size={14} />取消整组
+            </button>}
+          </div>
+          <RunProgress run={run} />
+          <div className="aha-task-meta">
+            <span className="aha-task-state"><TaskStatusIcon status={run.status} /><strong>{stateLabel(run.status)}</strong></span>
+            <small>{run.kind === 'parallel' ? '并行分析后汇总' : '实现 → 审查 → 验证'}</small>
+          </div>
           {run.nodes.map((node) => (
-            <div className="aha-run-node" key={node.id}>
-              <strong>{roles[node.role]}{node.role === 'analysis' ? ` ${node.id.split('-').at(-1)}` : ''} · {node.agentId} · {stateLabel(node.status)}</strong>
+            <section className="aha-run-node" key={node.id}>
+              <h3><TaskStatusIcon status={node.status} />{nodeLabel(node)} · {agents.find((item) => item.id === node.agentId)?.name ?? node.agentId}
+                <small>{stateLabel(node.status)}</small>
+              </h3>
               <small>{node.dependsOn.length ? `依赖 ${node.dependsOn.map((id) => id.startsWith('analyst-') ? id.replace('analyst-', '分析 ') : roles[id as RunRole]).join('、')}` : '无依赖'} · 第 {node.attempt} 次{node.pendingApprovals > 0 ? ` · ${node.pendingApprovals} 项待审批` : ''}</small>
               <small>所选 {node.modelId ?? 'default'}{node.effort ? ` · ${node.effort}` : ''} · {node.permissionMode ?? 'ask'}
                 {node.effectiveModel && ` · 实际 ${node.effectiveModel}${node.effectiveEffort ? ` · ${node.effectiveEffort}` : ''}`}</small>
               {node.error && <span className="aha-notice error">{node.error}</span>}
               {node.result && <pre>{node.result}</pre>}
-              <div className="aha-sidebar-actions">
-                {node.taskId && <button className="aha-btn aha-btn-sm" onClick={() => selectTask(node.taskId!)}>{node.pendingApprovals ? '处理审批' : '查看任务'}</button>}
+              <div className="aha-task-actions">
+                {node.taskId && <button type="button" className={`aha-btn aha-btn-sm ${node.pendingApprovals ? 'aha-btn-primary' : 'aha-btn-ghost'}`} onClick={() => selectTask(node.taskId!)}>
+                  <Icon name={node.pendingApprovals ? 'shield' : 'chevron'} size={14} />{node.pendingApprovals ? '处理审批' : '查看任务'}
+                </button>}
                 {['failed', 'timed_out', 'interrupted'].includes(node.status) && !['cancelled', 'cancelling'].includes(run.status) &&
                   <button className="aha-btn aha-btn-sm" disabled={busy} onClick={() => void action(() =>
                     ahaClient.api('POST', '/api/runs/retry', { runId: run.runId, nodeId: node.id }))}>单独重试</button>}
               </div>
-            </div>
+            </section>
           ))}
         </div>
-      ) : <p>选择当前协作运行、历史会话，或委派新任务。</p>}
+      ) : <p className="aha-task-placeholder">选择当前协作运行、历史会话，或委派新任务。</p>}
+      </div>
+      {!creating && task && (done ? task.latestForSession && Boolean(session) : task.status !== 'cancelling') &&
+        <div className="aha-task-composer-wrap">
+          <form className="aha-task-composer" onSubmit={(e) => { e.preventDefault(); sendFollow(false); }}>
+            <textarea rows={2} required value={follow} maxLength={32768} disabled={busy}
+              aria-label={done ? '续接消息' : '补充指令'}
+              placeholder={done ? '续接消息…' : '补充指令…'}
+              onChange={(e) => { setFollow(e.target.value); setFollowId(crypto.randomUUID()); }} />
+            <div className="aha-task-composer-actions">
+              {canInterrupt && <>
+                <button type="button" className="aha-btn aha-btn-ghost aha-task-interrupt" disabled={interruptDisabled}
+                  title="请求结束当前轮，再在同一会话发送"
+                  onClick={() => sendFollow(true)}>中断并发送</button>
+                <details className="aha-task-send-options"
+                  onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && e.currentTarget.open) {
+                      e.currentTarget.open = false;
+                      e.currentTarget.querySelector('summary')?.focus();
+                      e.stopPropagation();
+                    }
+                  }}>
+                  <summary className="aha-btn aha-btn-ghost" aria-label="发送选项" title="发送选项"><Icon name="down" /></summary>
+                  <button type="button" className="aha-btn aha-btn-ghost" disabled={interruptDisabled}
+                    onClick={(e) => {
+                      const menu = e.currentTarget.closest('details');
+                      if (menu) {
+                        menu.open = false;
+                        menu.querySelector('summary')?.focus();
+                      }
+                      sendFollow(true);
+                    }}>中断并发送</button>
+                </details>
+              </>}
+              <button type="submit" className="aha-btn aha-btn-primary" disabled={sendDisabled}
+                title={done ? undefined : '当前轮结束后在同一会话发送'}>
+                <Icon name="arrow" size={14} />{done ? '继续会话' : '排队发送'}
+              </button>
+            </div>
+          </form>
+        </div>}
     </section>
   );
 }

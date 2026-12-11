@@ -2,9 +2,14 @@
 
 [English](./README.md) | **简体中文**
 
-> **版本**：`v0.4.0` · **仓库地址**：[https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
+> **版本**：`v0.4.5` · **仓库地址**：[https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
 
 AHA 是一个运行在 **Antigravity** 里的多 Agent 工作台插件。你可以在 Antigravity 内同时运行多个本地编码 Agent CLI（内置 5 个 + 任意自定义 ACP Agent），当 Antigravity 额度用尽、或想换个 Agent 再看一眼时，一键把**原生 Antigravity 对话**（自动生成本地摘要、涉及文件、`git status`）接力给其他 CLI 继续干活。
+
+## v0.4.5 界面更新
+
+- AHA 跟随 Antigravity 的主题。侧栏、新建会话、普通对话、接力、设置和文件 Diff 共用浅色和深色样式及线性图标。
+- 子任务详情集中展示协作进度、活动与审批。滚动任务内容时，补充指令栏保持在底部。
 
 ## v0.4.0 原生子 Agent 调度
 

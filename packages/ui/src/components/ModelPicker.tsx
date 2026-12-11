@@ -7,6 +7,7 @@ import type {
 } from '../../../shared/types.ts';
 import { formatEffortLabel } from '../lib/agents.ts';
 import { canonicalModel, modelMatches } from '../../../shared/model-search.ts';
+import { Icon } from './Icon.tsx';
 
 interface ModelPickerProps {
   agent?: AgentDescriptor;
@@ -271,12 +272,14 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
             type="button"
             className={`aha-mp-star ${isFav ? 'active' : ''}`}
             title={isFav ? '取消收藏' : '收藏此模型'}
+            aria-label={isFav ? '取消收藏' : '收藏此模型'}
+            aria-pressed={isFav}
             onClick={(e) => {
               e.stopPropagation();
               void onToggleFavorite(agentId, m.id, !isFav);
             }}
           >
-            {isFav ? '★' : '☆'}
+            <Icon name="star" size={14} />
           </button>
         )}
       </div>
@@ -289,6 +292,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
         <button
           type="button"
           className={`aha-mp-trigger ${compact ? 'compact' : ''} ${isOpen ? 'open' : ''}`}
+          aria-expanded={isOpen}
           disabled={disabled || busy}
           onClick={() => setOpen(!isOpen)}
           title={
@@ -304,7 +308,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
               {formatEffortLabel(activeEffortValue)}
             </span>
           )}
-          <span className="aha-mp-caret">▾</span>
+          <Icon name="down" size={12} />
         </button>
 
         {inlineEffort && activeEfforts.length > 1 && (
@@ -365,8 +369,9 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
                 disabled={agent.probing}
                 onClick={() => void onProbeAgent(agent.id)}
                 title="重新探测该 CLI 的可用模型列表"
+                aria-label="重新探测模型"
               >
-                {agent.probing ? '…' : '↻'}
+                {agent.probing ? '…' : <Icon name="refresh" size={14} />}
               </button>
             )}
           </div>

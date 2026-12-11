@@ -2,9 +2,14 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-> **Version**: `v0.4.0` · **Repository**: [https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
+> **Version**: `v0.4.5` · **Repository**: [https://github.com/baolei-h/Agent-Handoff-for-Antigravity](https://github.com/baolei-h/Agent-Handoff-for-Antigravity)
 
 AHA is a multi-agent workbench plugin for **Antigravity**. It lets you run multiple local coding agent CLIs (built-in and custom ACP agents) side by side inside Antigravity and seamlessly hand off a native Antigravity conversation (with an auto-generated local summary, touched files, and `git status`) to another CLI agent whenever you hit quota limits or want a second opinion.
+
+## Workbench refresh in v0.4.5
+
+- AHA follows the Antigravity theme. The sidebar, session views, handoff, settings and file inspector share the same light and dark styles and line icons.
+- Task details show collaboration progress, activity and approvals. The follow-up composer stays at the bottom while task content scrolls.
 
 ## Native delegation in v0.4.0
 

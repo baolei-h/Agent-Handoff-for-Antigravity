@@ -19,7 +19,7 @@ import {
   statusLabel,
 } from '../lib/agents.ts';
 import type { CreateSessionInput, TransportMode } from '../lib/client.ts';
-import { Icon } from '../components/Icon.tsx';
+import { BrandMark, Icon } from '../components/Icon.tsx';
 import { TaskPanel } from '../components/TaskPanel.tsx';
 
 interface WorkbenchProps {
@@ -255,12 +255,13 @@ export const Workbench: React.FC<WorkbenchProps> = ({
         key={s.id}
         role="button"
         tabIndex={0}
+        aria-current={isActive ? 'true' : undefined}
         className={`aha-session-item ${isActive ? 'active' : ''} ${s.archived ? 'archived' : ''}`}
         onClick={() => {
           if (!isRenaming) { onSelectSession(s.id); setSidebarOpen(false); }
         }}
         onKeyDown={(e) => {
-          if (isRenaming) return;
+          if (isRenaming || e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             onSelectSession(s.id);
@@ -320,6 +321,8 @@ export const Workbench: React.FC<WorkbenchProps> = ({
           <button
             type="button"
             className="aha-session-menu-btn"
+            aria-label="会话操作"
+            aria-expanded={isMenuOpen}
             title="会话操作"
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
@@ -327,7 +330,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               setOpenMenuId((cur) => (cur === s.id ? null : s.id));
             }}
           >
-            ···
+            <Icon name="more" size={15} />
           </button>
         </div>
 
@@ -371,7 +374,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               className="aha-card-menu-item"
               onClick={() => startRename(s)}
             >
-              ✏️ 重命名
+              <Icon name="edit" size={14} />重命名
             </button>
             <button
               type="button"
@@ -381,7 +384,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 void onUpdateSession(s.id, { archived: !s.archived });
               }}
             >
-              {s.archived ? '📂 取消归档' : '📦 归档'}
+              <Icon name="archive" size={14} />{s.archived ? '取消归档' : '归档'}
             </button>
             {s.runnerAlive && s.status === 'ready' && (
               <button
@@ -392,7 +395,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                   void onReleaseSession(s.id);
                 }}
               >
-                💤 释放进程 (休眠)
+                <Icon name="moon" size={14} />释放进程 (休眠)
               </button>
             )}
             <button
@@ -403,7 +406,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 onRequestDeleteSession(s);
               }}
             >
-              🗑 删除
+              <Icon name="trash" size={14} />删除
             </button>
           </div>
         )}
@@ -411,97 +414,71 @@ export const Workbench: React.FC<WorkbenchProps> = ({
     );
   };
 
+  const workspaceLabel = (cwd: string) => {
+    const name = basenameOf(cwd);
+    const ambiguous = [...workspaces, selectedCwd].some((other) =>
+      other !== cwd && basenameOf(other).toLowerCase() === name.toLowerCase());
+    return ambiguous ? `${name} — ${cwd}` : name;
+  };
+
+  const filePaneToggle = (
+    <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm" aria-expanded={rightOpen}
+      onClick={() => setRightOpen((open) => !open)}>
+      <Icon name="panel" />{rightOpen ? '隐藏文件' : '文件 / Diff'}
+    </button>
+  );
+
   return (
     <div className={`aha-workbench ${rightOpen ? '' : 'right-collapsed'} ${sidebarOpen ? 'sidebar-open' : ''}`}>
-      <button type="button" className="aha-btn aha-btn-ghost aha-sidebar-toggle" aria-label={sidebarOpen ? '收起会话列表' : '展开会话列表'} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen((open) => !open)}>☰</button>
+      <button type="button" className="aha-btn aha-btn-ghost aha-sidebar-toggle" aria-label={sidebarOpen ? '收起侧栏' : '展开侧栏'} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen((open) => !open)}><Icon name="menu" /></button>
       {sidebarOpen && <button type="button" className="aha-sidebar-dismiss" aria-label="关闭会话列表" onClick={() => setSidebarOpen(false)} />}
       {/* Left Sidebar */}
       <aside className="aha-sidebar">
         <div className="aha-sidebar-head">
-          <div className="aha-brand">
-            <div className="aha-brand-title">
-              <span className="aha-brand-logo">A</span>
-              <span>Agent Handoff</span>
-            </div>
-            <span
-              className={`aha-pill ${
-                transport === 'ws'
-                  ? 'aha-pill-success'
-                  : transport === 'poll'
-                    ? 'aha-pill-info'
-                    : 'aha-pill-warning'
-              }`}
-              title={
-                transport === 'ws'
-                  ? '实时流: WebSocket 已连接'
-                  : transport === 'poll'
-                    ? '实时流: MCP 长轮询回退模式'
-                    : '正在连接实时流'
-              }
-            >
-              {transport === 'ws' ? 'WS' : transport === 'poll' ? 'Poll' : '…'}
-            </span>
+          <div className="aha-brand-title">
+            <BrandMark />
+            <span>Agent Handoff</span>
           </div>
 
           {/* Workspace header + built-in FolderBrowserModal button */}
           <div className="aha-workspace-box">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+            <div className="aha-workspace-head">
               <span className="aha-label">当前工作区</span>
               <button
                 type="button"
-                className="aha-btn aha-btn-xs"
+                className="aha-btn aha-btn-ghost aha-btn-xs"
                 onClick={onOpenFolderBrowser}
                 title="使用内置目录浏览器选择工作区"
               >
                 <Icon name="folder" size={13} />浏览
               </button>
             </div>
-            {workspaces.length > 0 ? (
-              <select
-                className="aha-select"
-                value={workspaces.includes(selectedCwd) ? selectedCwd : '__current__'}
-                onChange={(e) => {
-                  if (e.target.value !== '__current__') {
-                    onCwdChange(e.target.value);
-                  }
-                }}
-                style={{ fontSize: 12, padding: '5px 8px' }}
-                title={selectedCwd}
-              >
-                {!workspaces.includes(selectedCwd) && selectedCwd && (
-                  <option value="__current__">{basenameOf(selectedCwd)} — {selectedCwd}</option>
-                )}
-                {workspaces.map((w) => (
-                  <option key={w} value={w}>
-                    {basenameOf(w)} — {w}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <div
-                className="aha-mono"
-                style={{
-                  fontSize: 11.5,
-                  color: 'var(--aha-fg-2)',
-                  padding: '4px 7px',
-                  borderRadius: 5,
-                  border: '1px solid var(--aha-border)',
-                  background: 'var(--aha-bg)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-                title={selectedCwd}
-              >
-                {selectedCwd ? basenameOf(selectedCwd) : '未选择目录'}
-              </div>
-            )}
+            <div className="aha-workspace-control">
+              <Icon name="workspace" size={15} />
+              {workspaces.length > 0 ? (
+                <select className="aha-select" aria-label="当前工作区"
+                  value={workspaces.includes(selectedCwd) ? selectedCwd : '__current__'}
+                  onChange={(e) => {
+                    if (e.target.value !== '__current__') onCwdChange(e.target.value);
+                  }}
+                  title={selectedCwd}>
+                  {!workspaces.includes(selectedCwd) && selectedCwd && (
+                    <option value="__current__">{workspaceLabel(selectedCwd)}</option>
+                  )}
+                  {workspaces.map((w) => <option key={w} value={w} title={w}>{workspaceLabel(w)}</option>)}
+                </select>
+              ) : (
+                <div className="aha-workspace-empty" title={selectedCwd}>
+                  {selectedCwd ? basenameOf(selectedCwd) : '未选择目录'}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="aha-sidebar-actions">
+          <nav className="aha-sidebar-nav" aria-label="快捷操作">
             <button
               type="button"
-              className="aha-btn aha-btn-primary aha-btn-sm"
+              className="aha-btn aha-btn-ghost"
               onClick={() => {
                 setTaskMode(null);
                 setLauncherMode('new');
@@ -509,11 +486,15 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 onSelectSession(null);
               }}
             >
-              + 新建会话
+              <Icon name="newChat" />新建会话
+            </button>
+            <button type="button" className="aha-btn aha-btn-ghost"
+              onClick={() => { setTaskMode('compose'); setTaskFormKey((key) => key + 1); setSidebarOpen(false); }}>
+              <Icon name="delegate" />委派任务
             </button>
             <button
               type="button"
-              className="aha-btn aha-btn-sm"
+              className="aha-btn aha-btn-ghost"
               onClick={() => {
                 setTaskMode(null);
                 setLauncherMode('handoff');
@@ -523,14 +504,12 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               }}
               title="从 Antigravity 原生对话生成接力上下文"
             >
-              接力
+              <Icon name="handoff" />接力
             </button>
-          </div>
-          <div className="aha-sidebar-actions">
-            <button type="button" className="aha-btn aha-btn-sm"
-              onClick={() => { setTaskMode('compose'); setTaskFormKey((key) => key + 1); setSidebarOpen(false); }}>+ 委派任务</button>
-            <button type="button" className="aha-btn aha-btn-sm" aria-pressed={Boolean(taskMode)}
-              onClick={() => { setTaskMode(taskMode ? null : 'list'); setSidebarOpen(false); }}>{taskMode ? '会话' : '子任务'}</button>
+          </nav>
+          <div className="aha-view-tabs" role="group" aria-label="侧栏视图">
+            <button type="button" aria-pressed={!taskMode} onClick={() => setTaskMode(null)}>会话</button>
+            <button type="button" aria-pressed={Boolean(taskMode)} onClick={() => setTaskMode((mode) => mode ?? 'list')}>子任务</button>
           </div>
 
           {/* Project filter toggle + quick search */}
@@ -553,14 +532,15 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 全部项目 ({activeAllSessions.length})
               </button>
             </div>
-            <div style={{ position: 'relative' }}>
+            <div className="aha-sidebar-search">
+              <Icon name="search" size={14} />
               <input
                 type="text"
                 className="aha-input"
                 value={sessionSearch}
                 onChange={(e) => setSessionSearch(e.target.value)}
+                aria-label="搜索会话"
                 placeholder="搜索会话标题、模型或目录…"
-                style={{ fontSize: 11.5, padding: '4px 24px 4px 8px' }}
               />
               {sessionSearch && (
                 <button
@@ -569,7 +549,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                   onClick={() => setSessionSearch('')}
                   title="清空搜索"
                 >
-                  ×
+                  <Icon name="close" size={13} />
                 </button>
               )}
             </div>
@@ -611,11 +591,13 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                   <button
                     type="button"
                     className={`aha-proj-group-head ${group.isCurrent ? 'current' : ''}`}
+                    aria-expanded={!collapsed}
                     onClick={() => toggleGroup(group.key)}
                     title={group.cwd}
                   >
-                    <span className="aha-proj-chevron">{collapsed ? '▸' : '▾'}</span>
-                    <span className="aha-proj-name">📁 {group.name}</span>
+                    <Icon name={collapsed ? 'chevron' : 'down'} size={12} />
+                    <Icon name="folder" size={14} />
+                    <span className="aha-proj-name">{group.name}</span>
                     {group.isCurrent && (
                       <span className="aha-pill aha-pill-info" style={{ fontSize: 9.5, padding: '0 4px' }}>
                         当前
@@ -641,10 +623,12 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               <button
                 type="button"
                 className="aha-proj-group-head"
+                aria-expanded={archivedExpanded}
                 onClick={() => setArchivedExpanded((v) => !v)}
               >
-                <span className="aha-proj-chevron">{archivedExpanded ? '▾' : '▸'}</span>
-                <span className="aha-proj-name">📦 已归档</span>
+                <Icon name={archivedExpanded ? 'down' : 'chevron'} size={12} />
+                <Icon name="archive" size={14} />
+                <span className="aha-proj-name">已归档</span>
                 <span className="aha-pill" style={{ fontSize: 10, padding: '0 5px', marginLeft: 'auto' }}>
                   {archivedSessions.length}
                 </span>
@@ -673,7 +657,7 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                   onClick={() => void onReleaseAllIdle()}
                   title={`当前有 ${activeRunnerCount} 个活跃 Agent 进程，点击释放全部空闲进程`}
                 >
-                  💤 {activeRunnerCount}
+                  <Icon name="moon" size={14} />{activeRunnerCount}
                 </button>
               )}
               <button
@@ -682,17 +666,9 @@ export const Workbench: React.FC<WorkbenchProps> = ({
                 disabled={probingAll}
                 onClick={() => void handleRefreshModels()}
                 title="重新探测已安装 ACP CLI 的模型与命令列表"
+                aria-label="刷新本地 CLI"
               >
-                {probingAll ? '刷新中…' : '↻'}
-              </button>
-              <button
-                type="button"
-                className="aha-btn aha-btn-xs aha-settings-btn"
-                onClick={onOpenSettings}
-                title={updateAvailable ? '发现新版本，点击查看更新' : '管理内置 CLI、自定义 ACP Agents 与更新'}
-              >
-                ⚙ 设置
-                {updateAvailable && <span className="aha-update-dot" aria-label="发现新版本" />}
+                {probingAll ? '刷新中…' : <Icon name="refresh" size={14} />}
               </button>
             </div>
           </div>
@@ -723,6 +699,19 @@ export const Workbench: React.FC<WorkbenchProps> = ({
               );
             })}
           </div>
+          <div className="aha-sidebar-footer">
+            <button type="button" className="aha-btn aha-btn-ghost aha-btn-sm aha-settings-btn"
+              onClick={onOpenSettings}
+              title={updateAvailable ? '发现新版本，点击查看更新' : '管理内置 CLI、自定义 ACP Agents 与更新'}>
+              <Icon name="settings" />设置
+              {updateAvailable && <span className="aha-update-dot" aria-label="发现新版本" />}
+            </button>
+            <span className="aha-transport"
+              title={transport === 'ws' ? '实时流：WebSocket 已连接' : transport === 'poll' ? '实时流：MCP 长轮询' : '正在连接实时流'}>
+              <span className={`aha-dot aha-dot-${transport === 'ws' ? 'ready' : transport === 'poll' ? 'stopped' : 'starting'}`} />
+              {transport === 'ws' ? 'WS' : transport === 'poll' ? 'Poll' : '连接中'}
+            </span>
+          </div>
         </div>
       </aside>
 
@@ -731,7 +720,8 @@ export const Workbench: React.FC<WorkbenchProps> = ({
         {taskMode ? (
           <TaskPanel key={taskFormKey} agents={agents} sessions={sessions} modelPrefs={modelPrefs}
             nativeSessions={nativeSessions} cwd={selectedCwd} source={activeSession?.sourceNativeConversationId ?? activeSession?.id}
-            compose={taskMode === 'compose'} listHost={taskListHost} onProbe={onProbeAgent}
+            compose={taskMode === 'compose'} listHost={taskListHost} headerActions={filePaneToggle}
+            onListNavigate={() => setSidebarOpen(false)} onProbe={onProbeAgent}
             onFavorite={onToggleFavorite} onToast={onToast} />
         ) : activeSession ? (
           <ChatView
@@ -755,14 +745,8 @@ export const Workbench: React.FC<WorkbenchProps> = ({
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             <div className="aha-chat-header">
-              <div className="aha-chat-title">Agent Handoff</div>
-              <button
-                type="button"
-                className="aha-btn aha-btn-sm"
-                onClick={() => setRightOpen((o) => !o)}
-              >
-                {rightOpen ? '隐藏文件 ◨' : '文件 / Diff ◨'}
-              </button>
+              <div className="aha-chat-title">会话</div>
+              {filePaneToggle}
             </div>
             <NewSessionView
               mode={launcherMode}
