@@ -305,6 +305,106 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     assert.ok(complete.nodes.every((node) => node.result));
   });
 
+  const builtin = (await api('/api/agents')).data.agents.find(({ id }) => id === 'claude');
+  const builtinModel = builtin.models.find(({ id, efforts }) => id !== 'default' && efforts?.some(({ value }) => value === 'high'));
+  const builtinDefaults = { modelId: builtinModel.id, effort: 'high', permissionMode: 'auto-edit', allowMcpPermissions: true };
+  const customDefaults = {
+    modelId: 'fixture-model-b', effort: 'high', permissionMode: 'auto-edit', allowMcpPermissions: true,
+  };
+  const defaultsPath = (agentId) => `/api/agents/${agentId}/launch-defaults`;
+  const saveDefaults = (agentId, defaults) => api(defaultsPath(agentId), defaults, daemon.token, 'PUT');
+
+  await t.test('per-Agent defaults honor local settings, explicit overrides and MCP authorization', async () => {
+    assert.equal((await api(defaultsPath('claude'), builtinDefaults, daemon.wsToken, 'PUT')).status, 401);
+    assert.equal((await saveDefaults('claude', builtinDefaults)).status, 200);
+    assert.equal((await saveDefaults(fixture.id, { ...customDefaults, effort: 'invalid' })).status, 400);
+    assert.equal((await saveDefaults(fixture.id, { ...customDefaults, allowMcpPermissions: false })).status, 200);
+    const blocked = await delegate({ prompt: 'test:permission' });
+    assert.equal(blocked.modelId, customDefaults.modelId);
+    assert.equal(blocked.effort, 'high');
+    await waitFor(blocked, 'waiting_approval');
+    await waitFor(await cancel(blocked), 'cancelled');
+    const local = await api('/api/tasks/delegate', input({ prompt: 'test:permission' }));
+    assert.equal(local.status, 200);
+    assert.equal(local.data.permissionMode, 'auto-edit');
+    await waitFor(local.data, 'succeeded');
+    assert.equal((await result(local.data)).result.text, 'approved');
+    const ordinary = await api('/api/sessions', { cwd: workspace, agentId: fixture.id });
+    assert.equal(ordinary.status, 200);
+    assert.equal(ordinary.data.session.modelId, customDefaults.modelId);
+    assert.equal(ordinary.data.session.effort, 'high');
+    assert.equal(ordinary.data.session.permissionMode, 'auto-edit');
+    assert.equal((await api(`/api/sessions/${ordinary.data.session.id}`, undefined, daemon.token, 'DELETE')).status, 200);
+
+    assert.equal((await saveDefaults(fixture.id, customDefaults)).status, 200);
+    const { agents } = await call('aha_list_agents');
+    assert.deepEqual(agents.find(({ id }) => id === fixture.id).delegationDefaults, {
+      modelId: customDefaults.modelId, effort: 'high', permissionMode: 'auto-edit',
+    });
+    const request = input({ prompt: 'test:permission' });
+    const inherited = await call('aha_delegate', request);
+    const completed = await waitFor(inherited, 'succeeded');
+    assert.equal(completed.permissionMode, 'auto-edit');
+    assert.equal(completed.effectiveModel, customDefaults.modelId);
+    assert.equal(completed.effectiveEffort, 'high');
+    assert.equal((await result(inherited)).result.text, 'approved');
+    const resumed = await call('aha_task_continue', {
+      taskId: inherited.taskId, requestId: 'authorized-continue', prompt: 'test:normal',
+    });
+    await waitFor(resumed, 'succeeded');
+    const command = await delegate({ prompt: 'test:permission-command' });
+    await waitFor(command, 'waiting_approval');
+    await waitFor(await cancel(command), 'cancelled');
+    const override = await delegate({ modelId: 'fixture-model-a', permissionMode: 'ask', prompt: 'test:permission' });
+    assert.equal(override.effort, undefined);
+    await waitFor(override, 'waiting_approval');
+    const queued = await delegate();
+    assert.equal((await status(queued)).status, 'queued');
+    assert.match((await call('aha_delegate', input({ permissionMode: 'yolo' }), true)).error, /authorization/);
+    assert.equal((await saveDefaults(fixture.id, { ...customDefaults, allowMcpPermissions: false })).status, 200);
+    assert.equal((await call('aha_delegate', request)).taskId, inherited.taskId);
+    assert.match((await call('aha_task_continue', {
+      taskId: resumed.taskId, requestId: 'revoked-continue', prompt: 'test:normal',
+    }, true)).error, /authorization/);
+    await waitFor(await cancel(override), 'cancelled');
+    await waitFor(queued, 'failed');
+    assert.match((await result(queued)).result.error, /authorization/);
+  });
+
+  await t.test('collaboration snapshots each node’s launch defaults and honors saved YOLO authorization', async () => {
+    assert.equal((await saveDefaults(fixture.id, { ...customDefaults, permissionMode: 'yolo' })).status, 200);
+    const spec = {
+      kind: 'pipeline', requestId: 'fixture-run-defaults', sourceSessionId: 'fixture-defaults', cwd: workspace,
+      prompt: 'test:permission-command',
+      implement: { agentId: fixture.id, permissionMode: 'ask' },
+      review: { agentId: fixture.id },
+      verify: { agentId: 'fixture-b' },
+    };
+    assert.match((await call('aha_run_start', {
+      ...spec, verify: { agentId: 'fixture-b', permissionMode: 'yolo' },
+    }, true)).error, /authorization/);
+    const run = await call('aha_run_start', spec);
+    assert.deepEqual(run.nodes.map(({ modelId, effort, permissionMode }) => [modelId, effort, permissionMode]), [
+      ['fixture-model-b', 'high', 'ask'], ['fixture-model-b', 'high', 'yolo'], ['default', undefined, 'ask'],
+    ]);
+    const active = await waitRun(run, ({ nodes }) => nodes[0].pendingApprovals === 1);
+    assert.equal((await saveDefaults(fixture.id, { ...customDefaults, modelId: 'fixture-model-a', effort: undefined,
+      permissionMode: 'yolo' })).status, 200);
+    const approveNode = async (node) => {
+      const events = (await api(`/api/sessions/${node.sessionId}/events`)).data.events;
+      const approval = events.find(({ event }) => event.type === 'approval_request').event;
+      assert.equal((await api(`/api/sessions/${node.sessionId}/approve`, { approvalId: approval.id, optionId: 'approve' })).status, 200);
+    };
+    await approveNode(active.nodes[0]);
+    const verifying = await waitRun(run, ({ nodes }) => nodes[2].pendingApprovals === 1);
+    assert.equal(verifying.nodes[1].effectiveModel, 'fixture-model-b');
+    assert.equal(verifying.nodes[1].effectiveEffort, 'high');
+    assert.equal(verifying.nodes[1].result, 'approved');
+    await approveNode(verifying.nodes[2]);
+    await waitRun(run, ({ status }) => status === 'succeeded');
+    assert.equal((await saveDefaults(fixture.id, { ...customDefaults, allowMcpPermissions: false })).status, 200);
+  });
+
   await t.test('restart preserves queued tasks and never replays in-flight work', async () => {
     const completed = await delegate();
     await waitFor(completed, 'succeeded');
@@ -317,6 +417,9 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     await stop();
     await fs.writeFile(path.join(data, 'task-settings.json'), JSON.stringify({ workspaceRoots: [workspace], maxConcurrent: 1 }));
     await start();
+    const { agents } = (await api('/api/agents')).data;
+    assert.deepEqual(agents.find(({ id }) => id === 'claude').launchDefaults, builtinDefaults);
+    assert.deepEqual(agents.find(({ id }) => id === fixture.id).launchDefaults, { ...customDefaults, allowMcpPermissions: false });
     assert.ok((await api('/api/runs')).data.runs.some((run) => run.status === 'succeeded'));
     assert.equal((await call('aha_list_agents')).maxConcurrent, 1);
     assert.equal((await status(active)).status, 'interrupted');

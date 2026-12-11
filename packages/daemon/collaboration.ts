@@ -8,6 +8,8 @@ import type { Store } from './db.ts';
 import type { TaskScheduler } from './task-scheduler.ts';
 import { HttpError } from './sessions.ts';
 
+type RunStep = Extract<RunInput, { kind: 'pipeline' }>['implement'];
+
 const git = promisify(execFile);
 const inside = (root: string, item: string) => {
   const relative = path.relative(root, item);
@@ -75,12 +77,12 @@ export class Collaboration {
 
   list(): RunView[] { return this.store.listRuns().map((run) => this.view(run)); }
 
-  async call(name: RunToolName, input: unknown): Promise<RunView> {
+  async call(name: RunToolName, input: unknown, local = false): Promise<RunView> {
     if (this.closed) throw new HttpError(503, 'Collaboration scheduler is stopping');
     if (name === 'aha_run_start') {
       const parsed = runTools.aha_run_start.schema.safeParse(input);
       if (!parsed.success) throw new HttpError(400, parsed.error.message);
-      return this.start(parsed.data);
+      return this.start(parsed.data, local);
     }
     if (name === 'aha_run_retry') {
       const parsed = runTools.aha_run_retry.schema.safeParse(input);
@@ -91,11 +93,13 @@ export class Collaboration {
         !['failed', 'timed_out', 'interrupted'].includes(this.state(node))) {
         throw new HttpError(409, 'Only a failed node in a non-cancelled collaboration run can be retried');
       }
+      if (!local || node.local === false) this.tasks.checkMcpPermission(node.agentId, node.permissionMode ?? 'ask');
+      if (!local) node.local = false;
       node.attempt++;
       node.taskId = undefined;
       node.error = undefined;
       if (parsed.data.modelId) node.modelId = parsed.data.modelId;
-      if (parsed.data.effort) node.effort = parsed.data.effort;
+      if (parsed.data.modelId || parsed.data.effort) node.effort = parsed.data.effort;
       run.status = 'running';
       this.store.saveRun(run);
       this.schedule();
@@ -118,7 +122,7 @@ export class Collaboration {
     return run;
   }
 
-  private async start(input: RunInput): Promise<RunView> {
+  private async start(input: RunInput, local: boolean): Promise<RunView> {
     const signature = createHash('sha256').update(JSON.stringify(input)).digest('hex');
     const previous = this.store.findRun(input.requestId, true);
     const inFlight = this.starts.get(input.requestId);
@@ -127,38 +131,44 @@ export class Collaboration {
     }
     if (previous) return this.view(previous);
     if (inFlight) return inFlight.promise;
-    const promise = this.create(input, signature);
+    const promise = this.create(input, signature, local);
     this.starts.set(input.requestId, { signature, promise });
     try { return await promise; } finally { this.starts.delete(input.requestId); }
   }
 
-  private async create(input: RunInput, signature: string): Promise<RunView> {
+  private async create(input: RunInput, signature: string, local: boolean): Promise<RunView> {
     const cwd = this.tasks.checkWorkspace(input.cwd);
     const run: RunRecord = {
       runId: randomUUID(), requestId: input.requestId, signature, kind: input.kind, cwd,
       sourceSessionId: input.sourceSessionId, prompt: input.prompt, createdAt: Date.now(), status: 'running', nodes: [],
     };
-    const node = (id: string, role: RunNode['role'], spec: { agentId: string; modelId?: string; effort?: string; focus?: string; cwd?: string },
+    const node = (id: string, role: RunNode['role'], spec: RunStep,
       dependsOn: string[], workingDir = cwd): RunNode => ({
-      id, role, ...spec, cwd: this.tasks.checkWorkspace(spec.cwd ?? workingDir), dependsOn, attempt: 1,
+      id, role, ...spec, local,
+      cwd: this.tasks.checkWorkspace(spec.cwd ?? workingDir), dependsOn, attempt: 1,
     });
     if (input.kind === 'parallel') {
       const explicit = input.analysts.every((item) => item.cwd);
       if (!explicit && input.analysts.some((item) => item.cwd)) throw new HttpError(400, 'Specify directories for all analysts or omit all');
-      const dirs = explicit ? input.analysts.map((item) => this.tasks.checkWorkspace(item.cwd!)) :
+      const analysts = input.analysts.map((spec) => ({ ...spec, ...this.tasks.resolveLaunch(spec, local) }));
+      const summary = { ...input.summary, ...this.tasks.resolveLaunch(input.summary, local) };
+      const dirs = explicit ? analysts.map((item) => this.tasks.checkWorkspace(item.cwd!)) :
         await analysisCopies(this.tasks, cwd, input.analysts.length);
       if (dirs.some((dir, i) => dirs.slice(0, i).some((other) => inside(dir, other) || inside(other, dir)))) {
         throw new HttpError(400, 'Parallel analysis requires independent approved directories');
       }
-      run.nodes = input.analysts.map((spec, i) => node(`analyst-${i + 1}`, 'analysis', spec, [], dirs[i]));
-      run.nodes.push(node('summary', 'summary', input.summary, run.nodes.map(({ id }) => id)));
+      run.nodes = analysts.map((spec, i) => node(`analyst-${i + 1}`, 'analysis', spec, [], dirs[i]));
+      run.nodes.push(node('summary', 'summary', summary, run.nodes.map(({ id }) => id)));
     } else {
       const steps = [input.implement, input.review, input.verify];
       if (steps.some((step) => step.cwd && path.relative(cwd, this.tasks.checkWorkspace(step.cwd)))) {
         throw new HttpError(400, 'Implement, review and verify must share the run workspace');
       }
-      run.nodes = [node('implement', 'implement', input.implement, []), node('review', 'review', input.review, ['implement']),
-        node('verify', 'verify', input.verify, ['implement', 'review'])];
+      run.nodes = [
+        node('implement', 'implement', { ...input.implement, ...this.tasks.resolveLaunch(input.implement, local) }, []),
+        node('review', 'review', { ...input.review, ...this.tasks.resolveLaunch(input.review, local) }, ['implement']),
+        node('verify', 'verify', { ...input.verify, ...this.tasks.resolveLaunch(input.verify, local) }, ['implement', 'review']),
+      ];
     }
     if (this.closed) throw new HttpError(503, 'Collaboration scheduler is stopping');
     this.store.saveRun(run);
@@ -181,6 +191,8 @@ export class Collaboration {
           ...node, status: status === 'pending' && run.status === 'failed' ? 'blocked'
             : status === 'pending' && ['cancelling', 'cancelled'].includes(run.status) ? 'cancelled' : status,
           pendingApprovals: stored?.summary.pendingApprovals ?? 0,
+          effectiveModel: stored?.summary.effectiveModel,
+          effectiveEffort: stored?.summary.effectiveEffort,
           sessionId: stored?.sessionId, result: stored?.result?.text.slice(0, 700),
           error: node.error ?? stored?.result?.error,
         };
@@ -203,13 +215,13 @@ export class Collaboration {
         if (!predecessors.every((item) => this.state(item) === 'succeeded')) continue;
         const reports = predecessors.map((item) => `${item.id}: ${this.store.getTask(item.taskId!)?.result?.text.slice(0, node.role === 'summary' ? 500 : 4500) ?? ''}`);
         try {
-          const task = this.tasks.delegateLocally({
+          const task = this.tasks.delegateRunNode({
             requestId: `run-${run.runId}-${node.id}-${node.attempt}`, agentId: node.agentId, cwd: node.cwd,
             sourceSessionId: run.sourceSessionId,
-            modelId: node.modelId, effort: node.effort,
+            modelId: node.modelId, effort: node.effort, permissionMode: node.permissionMode,
             prompt: `${roles[node.role]}\n\n${run.prompt}${node.focus ? `\nFocus: ${node.focus}` : ''}`,
             context: reports.length ? reports.join('\n\n').slice(0, 16_000) : undefined,
-          });
+          }, node.local === true);
           node.taskId = task.taskId;
         } catch (error) {
           node.error = (error as Error).message.slice(0, 1500);

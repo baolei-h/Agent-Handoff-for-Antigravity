@@ -6,6 +6,13 @@ export type AgentId = 'claude' | 'codex' | 'codebuddy' | 'hermes' | 'pi' | (stri
 
 export type PermissionMode = 'ask' | 'auto-edit' | 'yolo';
 
+export interface AgentLaunchDefaults {
+  modelId: string;
+  effort?: string;
+  permissionMode: PermissionMode;
+  allowMcpPermissions: boolean;
+}
+
 export interface EffortOption {
   value: string;
   label: string;
@@ -65,6 +72,7 @@ export interface AgentDescriptor {
   version?: string;
   models: ModelOption[];
   defaultModelId?: string;
+  launchDefaults?: AgentLaunchDefaults;
   commands: SlashCommand[];
   /** When models were last probed (ms epoch). */
   modelsProbedAt?: number;

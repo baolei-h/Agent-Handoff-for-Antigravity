@@ -3,12 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import type {
   AgentDescriptor,
+  AgentLaunchDefaults,
   CustomAgentConfig,
   CustomAgentTestResult,
   ModelOption,
   PermissionMode,
   SlashCommand,
 } from '../shared/types.ts';
+import { agentLaunchDefaultsSchema } from '../shared/task-tools.ts';
 import type { Store } from './db.ts';
 import {
   CLAUDE_EFFORTS,
@@ -282,10 +284,14 @@ export class Discovery {
 
     const idx = existingList.findIndex((c) => c.id === rawId);
     const updated = idx >= 0 ? existingList.map((c, i) => (i === idx ? next : c)) : [...existingList, next];
+    const commandChanged = prev && (prev.command !== next.command || JSON.stringify(prev.args) !== JSON.stringify(next.args));
+    if (prev && (commandChanged || JSON.stringify(prev.env) !== JSON.stringify(next.env))) {
+      this.store?.setKv(`agent-launch-defaults:${rawId}`, null);
+    }
     this.persistCustomAgents(updated);
 
     // Reset cached models if command/args changed so next probe refreshes cleanly.
-    if (prev && (prev.command !== next.command || JSON.stringify(prev.args) !== JSON.stringify(next.args))) {
+    if (commandChanged) {
       delete this.cache[rawId];
       atomicWriteJson(modelCachePath(), this.cache);
     }
@@ -300,6 +306,7 @@ export class Discovery {
     }
     const existingList = this.loadCustomAgents();
     const next = existingList.filter((c) => c.id !== cleanId);
+    this.store?.setKv(`agent-launch-defaults:${cleanId}`, null);
     this.persistCustomAgents(next);
     if (this.cache[cleanId]) {
       delete this.cache[cleanId];
@@ -404,6 +411,26 @@ export class Discovery {
     return groupModels(raw);
   }
 
+  launchDefaults(id: string): AgentLaunchDefaults | undefined {
+    const parsed = agentLaunchDefaultsSchema.safeParse(this.store?.getKv(`agent-launch-defaults:${id}`, null));
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  saveLaunchDefaults(id: string, input: unknown): void {
+    if (!this.def(id)) throw badRequest(`Unknown or disabled Agent "${id}".`);
+    const parsed = agentLaunchDefaultsSchema.safeParse(input);
+    if (!parsed.success) throw badRequest(parsed.error.message);
+    const defaults = parsed.data;
+    const model = this.modelsFor(id).find(({ id: modelId }) => modelId === defaults.modelId);
+    if (defaults.modelId !== 'default' && !model) {
+      throw badRequest('The selected model is unavailable. Refresh the Agent and choose a model from its catalog.');
+    }
+    if (defaults.effort && !model?.efforts?.some(({ value }) => value === defaults.effort)) {
+      throw badRequest('The selected thinking effort is unavailable for this model.');
+    }
+    this.store?.setKv(`agent-launch-defaults:${id}`, defaults);
+  }
+
   resolveModelSelection(agentId: string, modelId: string, effort?: string): ResolvedModelSelection {
     return resolveModelSelectionFromList(this.modelsFor(agentId), modelId, effort);
   }
@@ -455,6 +482,7 @@ export class Discovery {
       version: this.versions[d.id] || undefined,
       models,
       defaultModelId,
+      launchDefaults: this.launchDefaults(d.id),
       commands,
       modelsProbedAt: probedAt,
       probing: this.probing.has(d.id),

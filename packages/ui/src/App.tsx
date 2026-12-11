@@ -795,6 +795,7 @@ export const App: React.FC = () => {
         open={settingsOpen}
         agents={agents}
         customAgents={customAgents}
+        modelPrefs={modelPrefs}
         selectedCwd={selectedCwd}
         updateStatus={updateStatus}
         processSettings={processSettings}
@@ -802,6 +803,8 @@ export const App: React.FC = () => {
         onClose={() => setSettingsOpen(false)}
         onProbeAgent={handleProbeAgent}
         onProbeAllAgents={handleProbeAllAgents}
+        onFavorite={handleToggleFavoriteModel}
+        onLaunchDefaultsSaved={setAgents}
         onAgentsAndCustomChanged={handleAgentsAndCustomChanged}
         onCheckUpdates={handleCheckUpdates}
         onToggleAutoUpdate={handleToggleAutoUpdate}

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentDescriptor, ModelPrefs, NativeSessionInfo, PermissionMode, SessionRecord, StoredEvent } from '../../../shared/types.ts';
-import type { ManagedTask, TaskResult, TaskStatus, TaskSummary } from '../../../daemon/task-types.ts';
+import type { ManagedTask, TaskModel, TaskResult, TaskStatus, TaskSummary } from '../../../daemon/task-types.ts';
 import { ahaClient } from '../lib/client.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import type { RunInput, RunRole, RunView } from '../../../shared/run-types.ts';
@@ -71,9 +71,8 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   const [workspace, setWorkspace] = useState(cwd);
   const [nativeId, setNativeId] = useState(source ?? '');
   const [agentId, setAgentId] = useState('');
-  const [modelId, setModelId] = useState('default');
-  const [effort, setEffort] = useState<string>();
-  const [permission, setPermission] = useState<PermissionMode>('ask');
+  const [modelOverride, setModelOverride] = useState<TaskModel>();
+  const [permissionOverride, setPermissionOverride] = useState<PermissionMode>();
   const [parent, setParent] = useState<string>();
   const [prompt, setPrompt] = useState('');
   const [follow, setFollow] = useState('');
@@ -81,6 +80,8 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   const [followId, setFollowId] = useState(() => crypto.randomUUID());
   const catalog = agents.filter((agent) => agent.installed);
   const agent = catalog.find((item) => item.id === agentId) ?? catalog[0];
+  const launchDefaults = agent?.launchDefaults;
+  const modelSelection = modelOverride ?? launchDefaults;
   const rows = [...page?.tasks ?? [], ...history.filter((item) => !page?.tasks.some((task) => task.taskId === item.taskId))];
   const task = rows.find((item) => item.taskId === selected) ?? (focusedTask?.taskId === selected ? focusedTask : undefined);
   const run = runs.find((item) => item.runId === runId);
@@ -223,17 +224,17 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           if (!agent || !allowed) return;
           void action(async () => {
             if (mode !== 'single' && !parent) {
-              const item = { agentId: agent.id, modelId, effort };
+              const item = { agentId: agent.id, ...modelOverride, permissionMode: permissionOverride };
               const common = { requestId, cwd: workspace, sourceSessionId: (native ? nativeId : source) || (native ? 'native:unlinked' : 'workbench'), prompt };
               const spec: RunInput = mode === 'parallel'
                 ? { ...common, kind: 'parallel', analysts: Array.from({ length: workers }, () => item), summary: { agentId: reviewer || agent.id } }
                 : { ...common, kind: 'pipeline', implement: item, review: { agentId: reviewer || agent.id }, verify: { agentId: verifier || agent.id } };
-              const created = await ahaClient.api<RunView>('POST', '/api/runs/aha_run_start', spec);
+              const created = await ahaClient.api<RunView>('POST', '/api/runs/start', spec);
               setRequestId(crypto.randomUUID()); setPrompt(''); setTab('current'); selectRun(created.runId);
               return;
             }
             const next = await taskCall<TaskSummary>('delegate', {
-              requestId, agentId: agent.id, cwd: workspace, modelId, effort, permissionMode: permission,
+              requestId, agentId: agent.id, cwd: workspace, ...modelOverride, permissionMode: permissionOverride,
               parentTaskId: parent,
               sourceSessionId: parent ? undefined : native ? nativeId || 'native:unlinked' : source || 'workbench', prompt,
             });
@@ -260,10 +261,11 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
               })}>允许此目录</button>
           </div>}
           <label>Agent<select className="aha-input" value={agent?.id ?? ''} onChange={(e) => {
-            setAgentId(e.target.value); setModelId('default'); setEffort(undefined);
+            setAgentId(e.target.value); setModelOverride(undefined); setPermissionOverride(undefined);
           }}>{catalog.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-          <ModelPicker agent={agent} modelId={modelId} effort={effort} modelPrefs={modelPrefs} onToggleFavorite={onFavorite}
-            onProbeAgent={onProbe} onChange={(model, level) => { setModelId(model); setEffort(level); }} />
+          <ModelPicker agent={agent} modelId={modelSelection?.modelId ?? 'default'} effort={modelSelection?.effort}
+            modelPrefs={modelPrefs} onToggleFavorite={onFavorite} onProbeAgent={onProbe}
+            onChange={(modelId, effort) => setModelOverride({ modelId, effort })} />
           {mode === 'parallel' && !parent && <label>分析任务数<input className="aha-input" type="number" min={2}
             value={workers} onChange={(e) => setWorkers(Number(e.target.value))} /></label>}
           {mode !== 'single' && !parent && <label>{mode === 'parallel' ? '汇总 Agent' : '审查 Agent'}<select className="aha-input" value={reviewer} onChange={(e) => setReviewer(e.target.value)}>
@@ -272,12 +274,14 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           {mode === 'pipeline' && !parent && <label>验证 Agent<select className="aha-input" value={verifier} onChange={(e) => setVerifier(e.target.value)}>
             <option value="">跟随实现 Agent</option>{catalog.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select></label>}
-          {mode !== 'single' && !parent && <small>协作任务使用 Ask 审批。并行分析从工作区的 Git 跟踪文件创建独立副本。</small>}
-          {(mode === 'single' || parent) && <label>权限模式<select className="aha-input" value={permission} onChange={(e) => setPermission(e.target.value as PermissionMode)}>
+          {mode !== 'single' && !parent && <small>其余节点使用各自 Agent 的启动默认值。{mode === 'parallel' && '并行分析从 Git 跟踪文件创建独立副本。'}</small>}
+          <label>权限模式<select className="aha-input" value={permissionOverride ?? ''}
+            onChange={(e) => setPermissionOverride((e.target.value || undefined) as PermissionMode | undefined)}>
+            <option value="">跟随启动默认值 · {launchDefaults?.permissionMode ?? 'ask'}</option>
             <option value="ask">Ask · 需要审批时询问</option>
             <option value="auto-edit">Auto Edit · 自动批准编辑</option>
             <option value="yolo">YOLO · 自动批准子 Agent 工具请求</option>
-          </select></label>}
+          </select></label>
           <label>任务与必要上下文<textarea className="aha-input" rows={6} required value={prompt}
             onChange={(e) => { setPrompt(e.target.value); setRequestId(crypto.randomUUID()); }} /></label>
           <button className="aha-btn aha-btn-primary" disabled={busy || !agent || !allowed || !prompt.trim()}>派发任务</button>
@@ -291,6 +295,9 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
           <small>所选模型 {task.modelId}{task.effort ? ` · ${task.effort}` : ''} · 实际模型 {
             task.effectiveModel ?? (!done ? session?.effectiveModel : undefined) ?? '等待 Agent 上报'
           }{task.effectiveEffort ? ` · ${task.effectiveEffort}` : ''}{task.startedAt ? ` · ${Math.round(((task.finishedAt ?? Date.now()) - task.startedAt) / 1000)} 秒` : ''}</small>
+          {((task.modelId !== 'default' && task.effectiveModel && task.effectiveModel !== task.modelId) ||
+            (task.effort && task.effectiveEffort && task.effectiveEffort !== task.effort)) &&
+            <div className="aha-notice">Agent 上报的模型或思考强度与所选配置不同。</div>}
           {task.latestForSession && <label>{task.status === 'queued' ? '本轮模型' : '下一轮模型'}
             <ModelPicker agent={agents.find((a) => a.id === task.agentId)} modelPrefs={modelPrefs}
               modelId={task.nextModel?.modelId ?? task.modelId} effort={task.nextModel ? task.nextModel.effort : task.effort}
@@ -326,8 +333,8 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
             setParent(task.taskId);
             setWorkspace(task.cwd);
             setAgentId(task.agentId);
-            setModelId(task.nextModel?.modelId ?? task.modelId);
-            setEffort(task.nextModel ? task.nextModel.effort : task.effort);
+            setModelOverride(task.nextModel ?? { modelId: task.modelId, effort: task.effort });
+            setPermissionOverride(undefined);
             setPrompt('');
             setRequestId(crypto.randomUUID());
             setCreating(true);
@@ -365,13 +372,15 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
             <div className="aha-run-node" key={node.id}>
               <strong>{roles[node.role]}{node.role === 'analysis' ? ` ${node.id.split('-').at(-1)}` : ''} · {node.agentId} · {stateLabel(node.status)}</strong>
               <small>{node.dependsOn.length ? `依赖 ${node.dependsOn.map((id) => id.startsWith('analyst-') ? id.replace('analyst-', '分析 ') : roles[id as RunRole]).join('、')}` : '无依赖'} · 第 {node.attempt} 次{node.pendingApprovals > 0 ? ` · ${node.pendingApprovals} 项待审批` : ''}</small>
+              <small>所选 {node.modelId ?? 'default'}{node.effort ? ` · ${node.effort}` : ''} · {node.permissionMode ?? 'ask'}
+                {node.effectiveModel && ` · 实际 ${node.effectiveModel}${node.effectiveEffort ? ` · ${node.effectiveEffort}` : ''}`}</small>
               {node.error && <span className="aha-notice error">{node.error}</span>}
               {node.result && <pre>{node.result}</pre>}
               <div className="aha-sidebar-actions">
                 {node.taskId && <button className="aha-btn aha-btn-sm" onClick={() => selectTask(node.taskId!)}>{node.pendingApprovals ? '处理审批' : '查看任务'}</button>}
                 {['failed', 'timed_out', 'interrupted'].includes(node.status) && !['cancelled', 'cancelling'].includes(run.status) &&
                   <button className="aha-btn aha-btn-sm" disabled={busy} onClick={() => void action(() =>
-                    ahaClient.api('POST', '/api/runs/aha_run_retry', { runId: run.runId, nodeId: node.id }))}>单独重试</button>}
+                    ahaClient.api('POST', '/api/runs/retry', { runId: run.runId, nodeId: node.id }))}>单独重试</button>}
               </div>
             </div>
           ))}

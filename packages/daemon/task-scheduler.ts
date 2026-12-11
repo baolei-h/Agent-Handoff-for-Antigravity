@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { z } from 'zod';
-import { localDelegateSchema, taskModelSchema, taskTools, type TaskToolName } from '../shared/task-tools.ts';
-import type { StreamEvent } from '../shared/types.ts';
+import { taskModelSchema, taskTools, type TaskToolName } from '../shared/task-tools.ts';
+import type { PermissionMode, StreamEvent } from '../shared/types.ts';
 import type { Store } from './db.ts';
 import type { Discovery } from './discovery.ts';
 import { atomicWriteJson, dataDir } from './paths.ts';
@@ -15,6 +15,7 @@ const DEFAULT_TIMEOUT_MS = 300_000;
 const RESULT_LIMIT = 65_536;
 const RESULT_PAGE = 8192;
 const MAX_AGENT_TYPES = 2;
+const PERMISSION_LEVEL: Record<PermissionMode, number> = { ask: 0, 'auto-edit': 1, yolo: 2 };
 
 interface ActiveTask {
   task: TaskRecord;
@@ -74,7 +75,7 @@ function boundedError(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 1500);
 }
 
-type DelegateInput = z.infer<typeof localDelegateSchema>;
+type DelegateInput = z.infer<typeof taskTools.aha_delegate.schema>;
 type ContinueInput = z.infer<typeof taskTools.aha_task_continue.schema>;
 
 export class TaskScheduler {
@@ -147,9 +148,11 @@ export class TaskScheduler {
   }
 
   delegateLocally(input: unknown): TaskSummary {
-    const parsed = localDelegateSchema.safeParse(input);
-    if (!parsed.success) throw new HttpError(400, parsed.error.issues.map(({ message }) => message).join(', '));
-    return this.delegate(parsed.data);
+    return this.delegate(this.parse('aha_delegate', input), true);
+  }
+
+  delegateRunNode(input: DelegateInput, local: boolean): TaskSummary {
+    return this.delegate(input, local, false);
   }
 
   continueLocally(input: unknown): TaskSummary {
@@ -183,8 +186,12 @@ export class TaskScheduler {
       case 'aha_list_agents': {
         this.parse(name, input);
         const agents = (await this.discovery.list()).filter((agent) => agent.installed)
-          .map(({ id, name: title, protocol, defaultModelId, isCustom, models }) => ({
+          .map(({ id, name: title, protocol, defaultModelId, isCustom, models, launchDefaults }) => ({
             id, name: title, protocol, defaultModelId, isCustom: Boolean(isCustom),
+            delegationDefaults: {
+              modelId: launchDefaults?.modelId ?? 'default', effort: launchDefaults?.effort,
+              permissionMode: this.mcpPermissionFor(id),
+            },
             models: models.map(({ id, name, efforts }) => ({ id, name, efforts: efforts?.map((item) => item.value) })),
           }));
         return { agents, ...this.settings, maxDistinctAgentTypes: this.settings.maxConcurrent,
@@ -252,7 +259,27 @@ export class TaskScheduler {
     return chosen;
   }
 
-  private delegate(input: DelegateInput): TaskSummary {
+  private mcpPermissionFor(agentId: string): PermissionMode {
+    const defaults = this.discovery.launchDefaults(agentId);
+    return defaults?.allowMcpPermissions ? defaults.permissionMode : 'ask';
+  }
+
+  checkMcpPermission(agentId: string, permissionMode: PermissionMode): void {
+    if (PERMISSION_LEVEL[permissionMode] > PERMISSION_LEVEL[this.mcpPermissionFor(agentId)]) {
+      throw new HttpError(403, 'permissionMode exceeds the authorization saved for this Agent. Change the Agent settings or use Ask.');
+    }
+  }
+
+  resolveLaunch(input: Pick<DelegateInput, 'agentId' | 'modelId' | 'effort' | 'permissionMode'>, local: boolean) {
+    const { agentId, modelId, effort } = input;
+    const defaults = this.discovery.launchDefaults(agentId);
+    const permissionMode = input.permissionMode ?? (local ? defaults?.permissionMode ?? 'ask' : this.mcpPermissionFor(agentId));
+    if (!local) this.checkMcpPermission(agentId, permissionMode);
+    const model = this.selectModel(agentId, modelId ?? defaults?.modelId, effort ?? (modelId === undefined ? defaults?.effort : undefined));
+    return { ...model, permissionMode };
+  }
+
+  private delegate(input: DelegateInput, local = false, inheritDefaults = true): TaskSummary {
     const hash = fingerprint('delegate', input);
     const previous = this.retry(input.requestId, hash);
     if (previous) return previous;
@@ -265,20 +292,21 @@ export class TaskScheduler {
     const cwd = this.authorizeWorkspace(input.cwd);
     if (parent && !contains(parent.summary.cwd, cwd)) throw new HttpError(403, 'The child workspace must be within the parent task workspace');
     if (!this.discovery.spec(input.agentId)) throw new HttpError(400, 'Agent is disabled, unknown or unavailable');
+    const launch = this.resolveLaunch(inheritDefaults ? input : {
+      ...input, modelId: input.modelId ?? 'default', permissionMode: input.permissionMode ?? 'ask',
+    }, local);
     return this.enqueue(input, hash, {
       sessionId: randomUUID(), sourceSessionId, cwd, agentId: input.agentId,
-      parentTaskId: parent?.taskId, ...this.selectModel(input.agentId, input.modelId, input.effort), permissionMode: input.permissionMode ?? 'ask',
+      parentTaskId: parent?.taskId, ...launch, mcpPermission: !local,
     });
   }
 
   private continueTask(input: ContinueInput, local = false): TaskSummary {
     const task = this.get(input.taskId);
-    if (!local && task.summary.permissionMode !== 'ask') {
-      throw new HttpError(403, 'This worker uses operator-selected permissions. Continue it in Workbench or the local AHA command.');
-    }
     const hash = fingerprint('continue', input);
     const previous = this.retry(input.requestId, hash);
     if (previous) return previous;
+    if (!local) this.checkMcpPermission(task.summary.agentId, task.summary.permissionMode);
     if (!task.result || !this.store.isLatestTask(task) || this.store.pendingTasks(task.sessionId).length) {
       throw new HttpError(409, 'Wait for the session’s current task to finish before continuing');
     }
@@ -288,14 +316,14 @@ export class TaskScheduler {
     const nextModel = this.getNextModel(sessionId);
     const summary = this.enqueue({ ...input, timeoutMs: input.timeoutMs ?? timeoutMs }, hash, {
       sessionId, sourceSessionId, parentTaskId, agentId, cwd, modelId, effort, ...nextModel,
-      permissionMode: task.summary.permissionMode, continuedFromTaskId: task.taskId,
+      permissionMode: task.summary.permissionMode, mcpPermission: !local, continuedFromTaskId: task.taskId,
     });
     this.store.setKv(`task-model:${sessionId}`, null);
     return summary;
   }
 
   private enqueue(input: DelegateInput | ContinueInput, hash: string, session: Pick<TaskSummary,
-    'sessionId' | 'sourceSessionId' | 'parentTaskId' | 'continuedFromTaskId' | 'agentId' | 'cwd' | 'modelId' | 'effort' | 'permissionMode'
+    'sessionId' | 'sourceSessionId' | 'parentTaskId' | 'continuedFromTaskId' | 'agentId' | 'cwd' | 'modelId' | 'effort' | 'permissionMode' | 'mcpPermission'
   >): TaskSummary {
     const summary: TaskSummary = {
       ...session, taskId: randomUUID(), status: 'queued',
@@ -342,6 +370,7 @@ export class TaskScheduler {
     const timer = setTimeout(() => this.stop(active, 'timed_out', 'Task execution exceeded its timeout'), timeoutMs);
     try {
       if (this.authorizeWorkspace(cwd) !== cwd) throw new HttpError(403, 'The workspace path has changed');
+      if (task.summary.mcpPermission) this.checkMcpPermission(agentId, task.summary.permissionMode);
       if (!this.discovery.spec(agentId)) throw new HttpError(400, 'Agent is disabled, unknown or unavailable');
       if (!this.sessions.getSession(sessionId)) {
         if (task.summary.continuedFromTaskId) throw new HttpError(409, 'The worker session no longer exists');

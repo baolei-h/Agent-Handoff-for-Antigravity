@@ -830,18 +830,21 @@ export class SessionManager {
       throw new HttpError(400, `Agent "${agentId}" is not installed or not found on PATH.`);
     }
 
+    const launchDefaults = this.discovery.launchDefaults(agentId);
+    const legacyPermission = def.defaultPermissionMode && VALID_PERMISSIONS.has(def.defaultPermissionMode)
+      ? def.defaultPermissionMode : 'ask';
     const permissionMode: PermissionMode =
       input.permissionMode && VALID_PERMISSIONS.has(input.permissionMode)
         ? input.permissionMode
-        : def.defaultPermissionMode && VALID_PERMISSIONS.has(def.defaultPermissionMode)
-          ? def.defaultPermissionMode
-          : 'ask';
+        : launchDefaults?.permissionMode ?? legacyPermission;
 
-    const rawModelId = typeof input.modelId === 'string' && input.modelId.trim() ? input.modelId.trim() : 'default';
+    const explicitModel = typeof input.modelId === 'string' ? input.modelId.trim() : '';
+    const rawModelId = explicitModel || launchDefaults?.modelId || 'default';
     const parsedModel = rawModelId === 'default' ? { baseId: 'default', effort: undefined } : parseRawModelAndEffort(rawModelId);
     const modelId = parsedModel.baseId || rawModelId;
     const effort =
-      typeof input.effort === 'string' && input.effort.trim() ? input.effort.trim() : parsedModel.effort;
+      typeof input.effort === 'string' && input.effort.trim() ? input.effort.trim()
+        : explicitModel ? parsedModel.effort : launchDefaults?.effort ?? parsedModel.effort;
 
     const initialPrompt = typeof input.initialPrompt === 'string' ? input.initialPrompt.trim() : '';
     const attachments = this.attachments.resolve(input.attachmentIds);

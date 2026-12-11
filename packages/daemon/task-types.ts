@@ -15,6 +15,7 @@ export interface TaskSummary {
   modelId: string;
   effort?: string;
   permissionMode: PermissionMode;
+  mcpPermission?: boolean;
   effectiveModel?: string;
   effectiveEffort?: string;
   status: TaskStatus;

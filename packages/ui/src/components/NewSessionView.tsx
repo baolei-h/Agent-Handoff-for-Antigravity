@@ -90,13 +90,12 @@ export const NewSessionView: React.FC<NewSessionViewProps> = ({
     [agents, agentId],
   );
 
+  const launchDefaults = currentAgent?.launchDefaults;
   useEffect(() => {
-    const models = currentAgent?.models ?? [];
-    if (modelId !== 'default' && !models.some((m) => m.id === modelId)) {
-      setModelId('default');
-      setEffort(undefined);
-    }
-  }, [currentAgent?.models, modelId]);
+    setModelId(launchDefaults?.modelId ?? 'default');
+    setEffort(launchDefaults?.effort);
+    setPermissionMode(launchDefaults?.permissionMode ?? 'ask');
+  }, [agentId, launchDefaults?.modelId, launchDefaults?.effort, launchDefaults?.permissionMode]);
 
   const handleSelectNative = async (item: NativeSessionInfo) => {
     setSelectedNativeId(item.conversationId);

@@ -134,6 +134,11 @@ export async function startDaemonServer(deps: {
         sendJson(res, 200, await collaboration.call(runTool, await readJsonBody(req)));
         return;
       }
+      if (method === 'POST' && (pathname === '/api/runs/start' || pathname === '/api/runs/retry')) {
+        const name = pathname.endsWith('/start') ? 'aha_run_start' : 'aha_run_retry';
+        sendJson(res, 200, await collaboration.call(name, await readJsonBody(req), true));
+        return;
+      }
       if (method === 'POST' && pathname === '/api/tasks/session') {
         const payload = await readJsonBody(req);
         tasks.manageSession(payload?.sessionId, payload?.action);
@@ -201,6 +206,14 @@ export async function startDaemonServer(deps: {
 
       if (method === 'GET' && pathname === '/api/agents') {
         sendJson(res, 200, { agents: await discovery.list() });
+        return;
+      }
+      const launchDefaultsAgent = pathname.match(/^\/api\/agents\/([^/]+)\/launch-defaults$/)?.[1];
+      if (method === 'PUT' && launchDefaultsAgent) {
+        discovery.saveLaunchDefaults(decodeSegment(launchDefaultsAgent), await readJsonBody(req));
+        const agents = await discovery.list();
+        sessions.broadcastAgentsUpdated(agents);
+        sendJson(res, 200, { agents });
         return;
       }
 

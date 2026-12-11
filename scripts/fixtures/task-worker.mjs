@@ -10,6 +10,8 @@ let currentModel = 'fixture-model-a';
 const modelState = () => ({
   models: { currentModelId: currentModel, availableModels: [
     { modelId: 'fixture-model-a', name: 'Fixture A' }, { modelId: 'fixture-model-b', name: 'Fixture B' },
+    { modelId: 'fixture-model-b[high]', name: 'Fixture B (High)' },
+    { modelId: 'fixture-model-b[low]', name: 'Fixture B (Low)' },
   ] },
 });
 
@@ -40,7 +42,7 @@ input.on('line', (line) => {
     case 'session/prompt': {
       prompts += 1;
       const text = params.prompt[0].text;
-      if (text.includes('test:review-retry') && text.includes('Review the implementation') && currentModel !== 'fixture-model-b') {
+      if (text.includes('test:review-retry') && text.includes('Review the implementation') && currentModel.split('[')[0] !== 'fixture-model-b') {
         return send({ id, error: { code: -32000, message: 'fixture review failure' } });
       }
       if (text.includes('test:review-retry') && text.includes('Verify the implementation')) {
@@ -53,7 +55,7 @@ input.on('line', (line) => {
       if (text.includes('test:permission')) {
         permission = id;
         return send({ id: 1001, method: 'session/request_permission', params: {
-          sessionId, toolCall: { title: 'Fixture edit', kind: 'edit', rawInput: 'private tool input' },
+          sessionId, toolCall: { title: 'Fixture tool', kind: text.includes('test:permission-command') ? 'execute' : 'edit', rawInput: 'private tool input' },
           options: [{ optionId: 'approve', kind: 'allow_once', name: 'Allow once' }],
         } });
       }

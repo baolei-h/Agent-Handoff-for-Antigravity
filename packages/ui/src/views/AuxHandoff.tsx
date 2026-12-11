@@ -102,13 +102,12 @@ export const AuxHandoff: React.FC<AuxHandoffProps> = ({
     [agents, agentId],
   );
 
+  const launchDefaults = currentAgent?.launchDefaults;
   useEffect(() => {
-    const models = currentAgent?.models ?? [];
-    if (modelId !== 'default' && !models.some((m) => m.id === modelId)) {
-      setModelId('default');
-      setEffort(undefined);
-    }
-  }, [currentAgent?.models, modelId]);
+    setModelId(launchDefaults?.modelId ?? 'default');
+    setEffort(launchDefaults?.effort);
+    setPermissionMode(launchDefaults?.permissionMode ?? 'ask');
+  }, [agentId, launchDefaults?.modelId, launchDefaults?.effort, launchDefaults?.permissionMode]);
 
   const loadBriefFor = async (conversationId: string, cwdHint?: string) => {
     setSelectedNativeId(conversationId);

@@ -3,17 +3,20 @@ import { APP_VERSION } from '../../../shared/types.ts';
 import type {
   AgentDescriptor,
   CustomAgentConfig,
+  ModelPrefs,
   PermissionMode,
   ProcessSettings,
   UpdateStatus,
 } from '../../../shared/types.ts';
 import { agentVisual, formatRelativeTime, PERMISSION_MODES } from '../lib/agents.ts';
 import { ahaClient, type CustomAgentTestResult } from '../lib/client.ts';
+import { AgentDefaultsEditor } from './AgentDefaultsEditor.tsx';
 
 interface SettingsModalProps {
   open: boolean;
   agents: AgentDescriptor[];
   customAgents: CustomAgentConfig[];
+  modelPrefs: ModelPrefs;
   selectedCwd: string;
   updateStatus: UpdateStatus | null;
   processSettings: ProcessSettings;
@@ -21,6 +24,8 @@ interface SettingsModalProps {
   onClose: () => void;
   onProbeAgent: (id: string) => Promise<void>;
   onProbeAllAgents: () => Promise<void>;
+  onFavorite: (agentId: string, modelId: string, favorite: boolean) => Promise<void>;
+  onLaunchDefaultsSaved: (agents: AgentDescriptor[]) => void;
   onAgentsAndCustomChanged: (agents: AgentDescriptor[], customAgents: CustomAgentConfig[]) => void;
   onCheckUpdates: () => Promise<void>;
   onToggleAutoUpdate: (autoCheck: boolean) => Promise<void>;
@@ -115,6 +120,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   agents,
   customAgents,
+  modelPrefs,
   selectedCwd,
   updateStatus,
   processSettings,
@@ -122,6 +128,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onProbeAgent,
   onProbeAllAgents,
+  onFavorite,
+  onLaunchDefaultsSaved,
   onAgentsAndCustomChanged,
   onCheckUpdates,
   onToggleAutoUpdate,
@@ -696,7 +704,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }}
               >
                 <span style={{ fontSize: 12, color: 'var(--aha-fg-2)' }}>
-                  只读探测本地已安装的 5 个主流 CLI，AHA 绝不修改 Magpie 或任何本地配置文件。
+                  探测本地 CLI。启动默认值保存在 AHA 中。
                 </span>
                 <button
                   type="button"
@@ -749,6 +757,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {a.probeError}
                         </div>
                       )}
+                      <AgentDefaultsEditor agent={a} modelPrefs={modelPrefs} onFavorite={onFavorite} onProbe={onProbeAgent}
+                        onSaved={onLaunchDefaultsSaved} />
                     </div>
                   );
                 })}
@@ -818,6 +828,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <div className="aha-mono" style={{ fontSize: 11.5, color: 'var(--aha-fg-3)' }}>
                             {cfg.command} {(cfg.args ?? []).join(' ')}
                           </div>
+                          {desc && <AgentDefaultsEditor agent={desc} modelPrefs={modelPrefs} onFavorite={onFavorite}
+                            onProbe={onProbeAgent} onSaved={onLaunchDefaultsSaved} />}
                         </div>
                       );
                     })}
@@ -905,7 +917,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   <div className="aha-field">
-                    <label className="aha-label">默认权限模式</label>
+                    <label className="aha-label">普通会话权限（未配置启动默认值时）</label>
                     <select
                       className="aha-select"
                       value={defaultPermissionMode}

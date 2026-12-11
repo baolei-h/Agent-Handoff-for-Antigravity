@@ -8,7 +8,7 @@ AHA is a multi-agent workbench plugin for **Antigravity**. It lets you run multi
 
 ## Native delegation in v0.4.0
 
-The Antigravity model can delegate to any installed, enabled AHA agent, including custom stdio ACP agents configured in Workbench. Tasks use the existing local logins and the Agent/Magpie default model unless the caller selects a model. The Workbench and native handoff panel remain available.
+The Antigravity model can delegate to any installed, enabled AHA agent, including custom stdio ACP agents configured in Workbench. Tasks use the existing local logins and follow the Agent/Magpie model when no AHA default or task override is set.
 
 Select **委派任务** (Delegate task) in Workbench. Pick the agent, model, effort and permission mode, and allow the directory from the form if needed. Use **子任务** (Tasks) in the sidebar to inspect the queue, approve work, read results, or select a model for the next turn. Use `/aha` in a native conversation to open the task panel or request delegation.
 
@@ -37,7 +37,7 @@ In a native conversation, ask Antigravity to use AHA to delegate a focused task.
 
 Reuse the same `requestId` and arguments for a network retry. Tasks with overlapping canonical working directories run one at a time, including parent and child directories. The execution deadline defaults to five minutes and starts when a task gets a slot. Queued work survives a daemon restart. In-flight work whose outcome is unknown is marked `interrupted` for review. The scheduler leaves such work for the caller to reconcile.
 
-Delegation sends the task prompt and optional context. Autonomous MCP delegation uses `ask`. The operator can choose a permission mode in Workbench or via the local command. Workbench and the native task panel show approvals.
+Expand **启动默认值** (Launch defaults) on an Agent’s card under **Agent 与连接设置** (Agent and connection settings). Save the model, thinking effort and permission mode for that built-in CLI or custom ACP Agent. Workbench and the local command use these defaults unless you provide a task override. Enable the Antigravity authorization on the card to apply its permission mode to native MCP delegation and collaboration nodes. With the switch off, native delegation uses `ask`. An MCP request can narrow the saved authorization. Collaboration nodes retain the model and permission selected when the run was created. Workbench and the native task panel show pending approvals.
 
 The delegation form also supports parallel analysis followed by synthesis and an implement → review → verify pipeline. Run details show dependencies, approvals and results. You can cancel the run or retry an individual failed, timed-out or interrupted node. Analysis can use distinct approved directories or create independent directories from the workspace's tracked Git files. The `.aha-analysis-` directories remain available for inspection. The pipeline stages share one workspace.
 

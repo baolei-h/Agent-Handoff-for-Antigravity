@@ -6,17 +6,23 @@ const prompt = z.string().trim().min(1).max(32_768);
 const timeout = z.int().min(100).max(3_600_000).optional();
 const context = z.string().trim().max(16_384).optional();
 export const taskModelSchema = z.object({ taskId: id, modelId: id, effort: id.optional() }).strict();
-export const localPermissionSchema = z.enum(['ask', 'auto-edit', 'yolo']);
+export const permissionModeSchema = z.enum(['ask', 'auto-edit', 'yolo']);
+export const agentLaunchDefaultsSchema = z.object({
+  modelId: id,
+  effort: id.optional(),
+  permissionMode: permissionModeSchema,
+  allowMcpPermissions: z.boolean(),
+}).strict();
 const requestId = id.describe('Unique request key. Reuse the exact key and arguments only when retrying this request.');
 const stop = 'Terminal states are succeeded, failed, cancelled, timed_out and interrupted.';
 
 export const taskTools = {
   aha_list_agents: {
-    description: 'List installed agents, supported model IDs, and allowed roots. The cap concerns distinct Agent IDs. Any number of CodeBuddy jobs may run on independent directories. Overlapping directories serialize. Use aha_run_start for one coordinated run.',
+    description: 'List installed agents, launch defaults for MCP delegation, supported model IDs, and allowed roots. The cap concerns distinct Agent IDs. Any number of CodeBuddy jobs may run on independent directories. Overlapping directories serialize. Use aha_run_start for one coordinated run.',
     schema: z.object({}).strict(),
   },
   aha_delegate: {
-    description: 'Queue a focused subtask asynchronously. Supply only needed context and an allowed absolute workspace directory. Supply a source session ID or parent task ID. Tool approvals are handled by the user in AHA Workbench. Returns taskId and sessionId immediately.',
+    description: 'Queue a focused subtask asynchronously. Supply only needed context, an allowed absolute workspace directory, and a source session ID or parent task ID. Omit modelId, effort and permissionMode to use user-configured defaults. Only override the model if requested by the user. A permission override can only narrow authorization. Returns taskId and sessionId immediately.',
     schema: z.object({
       requestId,
       agentId: id,
@@ -27,7 +33,7 @@ export const taskTools = {
       parentTaskId: id.optional(),
       modelId: id.optional(),
       effort: id.optional(),
-      permissionMode: z.literal('ask').optional(),
+      permissionMode: permissionModeSchema.optional(),
       timeoutMs: timeout,
     }).strict(),
   },
@@ -58,7 +64,6 @@ export const taskTools = {
 };
 
 export type TaskToolName = keyof typeof taskTools;
-export const localDelegateSchema = taskTools.aha_delegate.schema.extend({ permissionMode: localPermissionSchema.optional() });
 export function isTaskTool(name: string): name is TaskToolName {
   return Object.hasOwn(taskTools, name);
 }
