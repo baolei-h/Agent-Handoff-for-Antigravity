@@ -30,7 +30,8 @@ Antigravity 主智能体可通过 MCP 异步派发任务给已安装、启用的
 | `aha_list_agents` | 查看可调度 Agent、允许目录和并发上限 |
 | `aha_delegate` | 提供 `requestId`、`agentId`、绝对路径 `cwd`、`prompt`，以及 `sourceSessionId` 或 `parentTaskId`。可选传入少量 `context`、模型、思考强度和超时时间。 |
 | `aha_task_status` / `aha_task_wait` | 查询任务状态，或等到待审批、终态或本次等待到期。单次最多等 20 秒。 |
-| `aha_task_observe` | 分页查看有限的活动信息。将 `nextCursor` 作为下一次请求的 `after`。 |
+| `aha_task_message` / `aha_task_withdraw` | 向当前任务排队补发指令或请求中断后发送。发消息需 `taskId`、`requestId` 和 `prompt`，可指定 `mode: "interrupt"`。用 `taskId` 和返回的 `messageId` 撤回待发消息。 |
+| `aha_task_observe` | 分页查看公开的阶段汇报、执行计划和工具状态。将 `nextCursor` 作为下一次请求的 `after`。 |
 | `aha_task_result` | 获取终态的回复、停止原因和错误信息。用 `nextOffset` 继续读取。 |
 | `aha_task_cancel` | 取消排队或正在执行的任务。若进程正在退出，可等待取消终态。 |
 | `aha_task_continue` | 用原任务 ID、新 `requestId` 和后续 `prompt` 在同一工作会话发起新任务。续接沿用 Runner 的原生会话恢复和工作台唤醒机制。 |
@@ -47,6 +48,8 @@ Antigravity 主智能体可通过 MCP 异步派发任务给已安装、启用的
 
 「当前运行」按来源会话或当前工作区显示进行中的任务。「历史会话」可归档、恢复或删除已结束会话。删除会话会移除会话历史，协作运行保留依赖记录和任务结果。
 
+选中运行中的子任务，在 **补充指令** 中选择 **排队发送** 或 **中断并发送**。排队消息可在发送前撤回。中断请求会等待 Agent 结束当前轮，再在同一会话处理优先指令。**活动与阶段汇报** 实时显示 Agent 上报的计划、工具、审批和公开进度，具体内容随 Agent 的输出而定。补充指令继续使用该任务的执行时间预算。协作节点处理完已接受的补充指令才会推进下游。
+
 ### PowerShell 直接调用
 
 ```powershell
@@ -58,6 +61,8 @@ aha tasks
 ```
 
 用 `aha status <任务ID>`、`aha wait <任务ID>`、`aha result <任务ID>`、`aha cancel <任务ID>` 或 `aha continue <任务ID> "后续问题"` 管理任务。用 `aha model <任务ID> --model <模型ID>` 选择排队或下一轮的模型。命令输出 JSON。
+
+用 `aha message <任务ID> "补充要求"` 排队发送，添加 `--interrupt` 可请求中断当前轮。用 `aha withdraw <任务ID> <消息ID>` 撤回待发指令，或用 `aha observe <任务ID>` 查看进度。
 
 构建后可运行 `npm run verify:tasks`，用测试 ACP Agent 验证调度、审批、幂等、失败、超时、并发和守护进程重启。
 

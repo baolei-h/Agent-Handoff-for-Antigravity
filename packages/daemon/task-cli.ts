@@ -15,8 +15,10 @@ const help = `AHA task commands
   aha status|wait|result|cancel|observe <task-id>
   aha model <task-id> --model <id> [--effort <level>]
   aha continue <task-id> <prompt>
+  aha message <task-id> [--interrupt] <prompt>
+  aha withdraw <task-id> <message-id>
 
-Commands emit JSON. Delegate and continue accept --request-id for retry and
+Commands emit JSON. Delegate, continue and message accept --request-id for retry and
 delegate accepts --source to associate a task with a conversation.`;
 
 async function currentDaemon(): Promise<DaemonInfo | null> {
@@ -54,6 +56,7 @@ async function main(): Promise<void> {
       agent: { type: 'string' }, cwd: { type: 'string' },
       model: { type: 'string' }, effort: { type: 'string' }, permission: { type: 'string' },
       source: { type: 'string' }, 'request-id': { type: 'string' },
+      interrupt: { type: 'boolean' },
     },
   });
   if (values.help || !command || command === 'help') {
@@ -80,6 +83,14 @@ async function main(): Promise<void> {
     case 'continue':
       route = '/api/tasks/continue';
       body = { taskId: subject, requestId: values['request-id'] ?? randomUUID(), prompt: rest.join(' ') };
+      break;
+    case 'message':
+      route = '/api/tasks/message';
+      body = { taskId: subject, requestId: values['request-id'] ?? randomUUID(), prompt: rest.join(' '),
+        mode: values.interrupt ? 'interrupt' : 'queue' };
+      break;
+    case 'withdraw':
+      body = { taskId: subject, messageId: rest[0] };
       break;
     case 'status': case 'wait': case 'result': case 'cancel': case 'observe': break;
     default: throw new Error(`Unknown AHA command: ${command}`);

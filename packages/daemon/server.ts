@@ -153,6 +153,14 @@ export async function startDaemonServer(deps: {
         sendJson(res, 200, tasks.continueLocally(await readJsonBody(req)));
         return;
       }
+      if (method === 'POST' && pathname === '/api/tasks/message') {
+        sendJson(res, 200, tasks.messageLocally(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/tasks/activity') {
+        sendJson(res, 200, tasks.activityLocally(await readJsonBody(req)));
+        return;
+      }
       if (method === 'PATCH' && pathname === '/api/tasks/model') {
         sendJson(res, 200, tasks.changeModel(await readJsonBody(req)));
         return;

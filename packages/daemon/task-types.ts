@@ -1,4 +1,4 @@
-import type { PermissionMode } from '../shared/types.ts';
+import type { PermissionMode, StoredEvent } from '../shared/types.ts';
 
 export type TaskStatus =
   | 'queued' | 'running' | 'waiting_approval' | 'cancelling'
@@ -44,6 +44,25 @@ export interface TaskResult {
   error?: string;
 }
 
+export interface TaskMessage {
+  messageId: string;
+  requestId: string;
+  fingerprint: string;
+  text: string;
+  createdAt: number;
+  mcpPermission?: boolean;
+  status: 'queued' | 'interrupting' | 'sending' | 'processed' | 'withdrawn' | 'not_sent' | 'incomplete';
+}
+
+export interface TaskActivity {
+  task: TaskSummary;
+  events: StoredEvent[];
+  nextCursor: number;
+  hasMore: boolean;
+  messages: Omit<TaskMessage, 'requestId' | 'fingerprint' | 'mcpPermission'>[];
+  preview: string;
+}
+
 export interface TaskRecord {
   taskId: string;
   requestId: string;
@@ -55,4 +74,5 @@ export interface TaskRecord {
   fromSeq?: number;
   throughSeq?: number;
   result?: TaskResult;
+  messages?: TaskMessage[];
 }

@@ -57,8 +57,16 @@ export const taskTools = {
     description: 'Queue a follow-up turn in a terminal task’s worker session using a new task ID and request key. Send only the follow-up and necessary new context.',
     schema: target.extend({ requestId, prompt, context, timeoutMs: timeout }),
   },
+  aha_task_message: {
+    description: 'Add an instruction to a queued or running task in the same session and under the same task ID. Queue waits for the current turn. Interrupt requests cancellation of the current turn before sending the priority instruction. The task and its collaboration node stay active until the accepted instructions are handled.',
+    schema: target.extend({ requestId, prompt, mode: z.enum(['queue', 'interrupt']).default('queue') }),
+  },
+  aha_task_withdraw: {
+    description: 'Withdraw an instruction that is still queued. An instruction already being sent or interrupting a turn cannot be withdrawn.',
+    schema: target.extend({ messageId: id }),
+  },
   aha_task_observe: {
-    description: 'Read a bounded page of activity metadata. Pass nextCursor as after to advance. Use aha_task_result for final text and AHA Workbench for approval details.',
+    description: 'Read a bounded page of task progress, including public stage reports, plan and tool status, and counts of pending instructions. Pass nextCursor as after to advance. Use aha_task_result for final text and AHA Workbench for approval details.',
     schema: target.extend({ after: z.int().min(0).optional(), limit: z.int().min(1).max(24).optional() }),
   },
 };

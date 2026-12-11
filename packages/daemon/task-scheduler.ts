@@ -8,12 +8,14 @@ import type { Store } from './db.ts';
 import type { Discovery } from './discovery.ts';
 import { atomicWriteJson, dataDir } from './paths.ts';
 import { HttpError, type SessionManager } from './sessions.ts';
-import type { ManagedTask, TaskModel, TaskRecord, TaskResult, TaskStatus, TaskSummary } from './task-types.ts';
+import type { ManagedTask, TaskActivity, TaskMessage, TaskModel, TaskRecord, TaskResult, TaskStatus, TaskSummary } from './task-types.ts';
 import { canonicalModel, modelMatches } from '../shared/model-search.ts';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
 const RESULT_LIMIT = 65_536;
 const RESULT_PAGE = 8192;
+const MAX_MESSAGES = 32;
+const PROGRESS_LIMIT = 500;
 const MAX_AGENT_TYPES = 2;
 const PERMISSION_LEVEL: Record<PermissionMode, number> = { ask: 0, 'auto-edit': 1, yolo: 2 };
 
@@ -21,6 +23,14 @@ interface ActiveTask {
   task: TaskRecord;
   approvals: Set<string>;
   result: TaskResult;
+  preview: string;
+  turn?: {
+    error?: string;
+    stopReason?: string;
+    ended?: boolean;
+    interrupt?: Promise<void>;
+    progressLine: string;
+  };
   stop?: { status: TaskStatus; message: string; processStopped: Promise<void> };
   done?: Promise<void>;
 }
@@ -65,6 +75,7 @@ function scopedPrompt(prompt: string, cwd: string, context?: string): string {
   return [
     `Delegated task. Work only within this approved workspace: ${cwd}.`,
     'Keep file and command access inside that workspace. Ask the user through your permission protocol when required. Return a concise final answer.',
+    'At meaningful milestones or blockers, when supported, send a brief user-facing update on its own line starting with AHA_PROGRESS: followed by completed work, a blocker, or the next step. Keep it under 450 characters. Do not share hidden reasoning.',
     '',
     prompt,
     ...(context ? ['', 'Task context supplied by the caller:', context] : []),
@@ -77,6 +88,7 @@ function boundedError(error: unknown): string {
 
 type DelegateInput = z.infer<typeof taskTools.aha_delegate.schema>;
 type ContinueInput = z.infer<typeof taskTools.aha_task_continue.schema>;
+type MessageInput = z.infer<typeof taskTools.aha_task_message.schema>;
 
 export class TaskScheduler {
   private settings = readSettings();
@@ -159,6 +171,21 @@ export class TaskScheduler {
     return this.continueTask(this.parse('aha_task_continue', input), true);
   }
 
+  messageLocally(input: unknown) {
+    return this.message(this.parse('aha_task_message', input), true);
+  }
+
+  activityLocally(input: unknown): TaskActivity {
+    const { taskId, after = 0, limit = 24 } = this.parse('aha_task_observe', input);
+    const task = this.get(taskId);
+    const { events, nextCursor, hasMore } = this.activity(task, after, limit);
+    return {
+      task: task.summary, events, nextCursor, hasMore,
+      messages: (task.messages ?? []).map(({ requestId: _request, fingerprint: _hash, mcpPermission: _permission, ...message }) => message),
+      preview: this.activeTask(task)?.preview ?? '',
+    };
+  }
+
   changeModel(input: unknown): ManagedTask {
     const parsed = taskModelSchema.safeParse(input);
     if (!parsed.success) throw new HttpError(400, 'taskId and modelId are required');
@@ -201,6 +228,12 @@ export class TaskScheduler {
         return this.delegate(this.parse(name, input));
       case 'aha_task_continue':
         return this.continueTask(this.parse(name, input));
+      case 'aha_task_message':
+        return this.message(this.parse(name, input));
+      case 'aha_task_withdraw': {
+        const { taskId, messageId } = this.parse(name, input);
+        return this.withdraw(taskId, messageId);
+      }
       case 'aha_task_wait': {
         const args = this.parse(name, input);
         return this.wait(args.taskId, args.waitMs ?? 10_000, signal);
@@ -232,6 +265,58 @@ export class TaskScheduler {
     const task = this.store.getTask(taskId);
     if (!task) throw new HttpError(404, 'Task not found');
     return task;
+  }
+
+  private activeTask(task: TaskRecord): ActiveTask | undefined {
+    const active = this.active.get(task.sessionId);
+    return active?.task.taskId === task.taskId ? active : undefined;
+  }
+
+  private message(input: MessageInput, local = false) {
+    const snapshot = this.get(input.taskId);
+    const active = this.activeTask(snapshot);
+    const task = active?.task ?? snapshot;
+    const hash = fingerprint('message', input);
+    const messages = task.messages ?? [];
+    const previous = messages.find(({ requestId }) => requestId === input.requestId);
+    if (previous) {
+      if (previous.fingerprint !== hash) throw new HttpError(409, 'requestId is already used for a different message');
+      return { task: task.summary, messageId: previous.messageId, status: previous.status };
+    }
+    if (this.closed || task.result || active?.stop) throw new HttpError(409, 'This task is no longer accepting messages');
+    if (!local) this.checkMcpPermission(task.summary.agentId, task.summary.permissionMode);
+    if (messages.length >= MAX_MESSAGES) throw new HttpError(409, 'This task has reached its message limit');
+    if (input.mode === 'interrupt' && messages.some(({ status }) => status === 'interrupting')) {
+      throw new HttpError(409, 'The current turn is already being interrupted. Queue the new message or wait.');
+    }
+    const turn = active?.turn;
+    const interrupt = input.mode === 'interrupt' && turn && !turn.ended;
+    const message: TaskMessage = {
+      messageId: randomUUID(), requestId: input.requestId, fingerprint: hash,
+      text: input.prompt, createdAt: Date.now(), mcpPermission: !local, status: interrupt ? 'interrupting' : 'queued',
+    };
+    task.messages = input.mode === 'interrupt' ? [message, ...messages] : [...messages, message];
+    this.store.saveTask(task);
+    if (interrupt) {
+      turn.interrupt = this.sessions.cancel(task.sessionId, { forInterrupt: true }).catch((error) => {
+        process.stderr.write(`[aha-task] Could not interrupt turn: ${boundedError(error)}\n`);
+      });
+    }
+    return { task: task.summary, messageId: message.messageId, status: message.status };
+  }
+
+  private withdraw(taskId: string, messageId: string) {
+    const snapshot = this.get(taskId);
+    const task = this.activeTask(snapshot)?.task ?? snapshot;
+    const message = task.messages?.find((item) => item.messageId === messageId);
+    if (!message) throw new HttpError(404, 'Task message not found');
+    if (message.status === 'withdrawn') return { messageId, status: message.status };
+    if (task.result || task.status === 'cancelling' || message.status !== 'queued') {
+      throw new HttpError(409, 'Only queued messages can be withdrawn');
+    }
+    message.status = 'withdrawn';
+    this.store.saveTask(task);
+    return { messageId, status: message.status };
   }
 
   private authorizeWorkspace(input: string): string {
@@ -350,7 +435,7 @@ export class TaskScheduler {
         blocked.push(cwd);
         continue;
       }
-      const active: ActiveTask = { task, approvals: new Set(), result: { text: '', truncated: false } };
+      const active: ActiveTask = { task, approvals: new Set(), result: { text: '', truncated: false }, preview: '' };
       activeTypes.add(agentId);
       this.active.set(task.sessionId, active);
       active.done = this.execute(active).finally(() => {
@@ -380,8 +465,50 @@ export class TaskScheduler {
         }, sessionId);
       }
       if (task.summary.continuedFromTaskId) await this.sessions.prepareScheduledModel(sessionId, modelId, effort);
-      if (!active.stop) await this.sessions.runScheduledTurn(sessionId, task.prompt!);
+      let prompt = task.prompt!;
+      let message: TaskMessage | undefined;
+      while (!active.stop) {
+        if (message) {
+          const nextModel = this.getNextModel(sessionId);
+          if (nextModel) {
+            // Consume only this selection. Another model can be selected while the change is applying.
+            this.store.setKv(`task-model:${sessionId}`, null);
+            await this.sessions.prepareScheduledModel(sessionId, nextModel.modelId, nextModel.effort);
+            Object.assign(task.summary, { modelId: nextModel.modelId, effort: nextModel.effort });
+          }
+          if (active.stop) break;
+          // Model application can yield to a withdrawal or a new priority message.
+          message = task.messages?.find(({ status }) => status === 'queued' || status === 'interrupting');
+          if (!message) break;
+          if (message.mcpPermission) this.checkMcpPermission(agentId, task.summary.permissionMode);
+          message.status = 'sending';
+          prompt = scopedPrompt(message.text, cwd);
+          this.store.saveTask(task);
+          if (result.text && !result.truncated) result.text += '\n\n'.slice(0, RESULT_LIMIT - result.text.length);
+          active.preview = '';
+        }
+        result.stopReason = undefined;
+        result.error = undefined;
+        active.turn = { progressLine: '' };
+        await this.sessions.runScheduledTurn(sessionId, prompt);
+        const turn = active.turn;
+        turn.ended = true;
+        if (turn.interrupt) await turn.interrupt;
+        active.turn = undefined;
+        const succeeded = !active.stop && !turn.error && (turn.stopReason === 'end_turn' || turn.stopReason === 'success');
+        const cancelled = turn.stopReason === 'cancelled' || turn.stopReason === 'canceled';
+        if (message) {
+          message.status = succeeded ? 'processed' : 'incomplete';
+          this.store.saveTask(task);
+        }
+        result.stopReason = turn.stopReason;
+        result.error = turn.error;
+        const next = task.messages?.find(({ status }) => status === 'queued' || status === 'interrupting');
+        if (!next || (!succeeded && !(turn.interrupt && cancelled && !turn.error))) break;
+        message = next;
+      }
     } catch (error) {
+      result.stopReason = 'error';
       result.error ??= boundedError(error);
     } finally {
       clearTimeout(timer);
@@ -404,22 +531,34 @@ export class TaskScheduler {
   }
 
   private onEvent(active: ActiveTask, seq: number, event: StreamEvent): void {
-    const { task, result, approvals } = active;
+    const { task, result, turn, approvals } = active;
     task.throughSeq = seq;
-    if (event.type === 'text_delta') {
+    if (event.type === 'text_delta' && turn) {
+      active.preview = (active.preview + event.text).slice(-RESULT_PAGE);
       const remaining = RESULT_LIMIT - result.text.length;
       result.text += event.text.slice(0, remaining);
       result.truncated ||= event.text.length > remaining;
-    } else if (event.type === 'error') {
-      result.error ??= boundedError(event.message) || 'Agent reported an error';
-    } else if (event.type === 'turn_done') {
-      result.stopReason = event.stopReason?.slice(0, 160);
+      const lines = event.text.split('\n');
+      lines[0] = turn.progressLine + lines[0];
+      turn.progressLine = lines.pop()!.slice(0, PROGRESS_LIMIT);
+      for (const line of lines) this.reportProgress(task.sessionId, line);
+    } else if (event.type === 'error' && turn) {
+      turn.error ??= boundedError(event.message) || 'Agent reported an error';
+    } else if (event.type === 'turn_done' && turn) {
+      turn.ended = true;
+      turn.stopReason = event.stopReason?.slice(0, 160);
+      this.reportProgress(task.sessionId, turn.progressLine);
     } else if (event.type === 'approval_request' || event.type === 'approval_resolved') {
       if (event.type === 'approval_request') approvals.add(event.id);
       else approvals.delete(event.id);
       task.summary.pendingApprovals = approvals.size;
       if (!active.stop) this.update(task, approvals.size ? 'waiting_approval' : 'running');
     }
+  }
+
+  private reportProgress(sessionId: string, line: string): void {
+    const text = /^\s*AHA_PROGRESS:\s*(.+?)\s*$/.exec(line)?.[1];
+    if (text) this.sessions.reportTaskProgress(sessionId, text.slice(0, 450));
   }
 
   private update(task: TaskRecord, status: TaskStatus): void {
@@ -439,6 +578,10 @@ export class TaskScheduler {
     task.throughSeq ??= task.fromSeq === undefined ? undefined : this.store.lastEventSeq(task.sessionId);
     task.result = result;
     task.prompt = undefined;
+    for (const message of task.messages ?? []) {
+      if (message.status === 'queued' || message.status === 'interrupting') message.status = 'not_sent';
+      if (message.status === 'sending') message.status = 'incomplete';
+    }
     task.summary.finishedAt = Date.now();
     task.summary.pendingApprovals = 0;
     this.update(task, status);
@@ -499,18 +642,29 @@ export class TaskScheduler {
     return { task: task.summary, result: { ...details, text: page, nextOffset: end < text.length ? end : null } };
   }
 
-  private observe(task: TaskRecord, after: number, limit: number): unknown {
-    const through = this.active.get(task.sessionId)?.task.taskId === task.taskId
-      ? this.active.get(task.sessionId)?.task.throughSeq
-      : task.throughSeq;
+  private activity(task: TaskRecord, after: number, limit: number) {
+    const through = this.activeTask(task)?.task.throughSeq ?? task.throughSeq;
     const rows = task.fromSeq !== undefined && through !== undefined
       ? this.store.listTaskActivity(task.sessionId, Math.max(task.fromSeq, after), through, limit + 1)
       : [];
-    const events = rows.slice(0, limit).map(({ seq, ts, event }) => ({
+    const events = rows.slice(0, limit);
+    return { events, nextCursor: events.at(-1)?.seq ?? after, hasMore: rows.length > limit };
+  }
+
+  private observe(task: TaskRecord, after: number, limit: number): unknown {
+    const { events, ...page } = this.activity(task, after, limit);
+    const pendingMessages = (task.messages ?? []).filter(({ status }) =>
+      status === 'queued' || status === 'interrupting' || status === 'sending').length;
+    return { ...page, task: task.summary, pendingMessages, events: events.map(({ seq, ts, event }) => ({
       seq, ts, type: event.type,
       ...(event.type === 'status' ? { status: event.status } : {}),
-    }));
-    return { task: task.summary, events, nextCursor: events.at(-1)?.seq ?? after, hasMore: rows.length > limit };
+      ...(event.type === 'task_progress' ? { text: event.text } : {}),
+      ...(event.type === 'plan' ? { entries: event.entries.slice(0, 6).map(({ content, status }) =>
+        ({ content: content.slice(0, 200), status })) } : {}),
+      ...(event.type === 'tool_start' || event.type === 'tool_update' ?
+        { id: event.id, status: event.type === 'tool_start' ? 'started' : event.status } : {}),
+      ...(event.type === 'turn_done' ? { stopReason: event.stopReason } : {}),
+    })) };
   }
 
   async close(): Promise<void> {

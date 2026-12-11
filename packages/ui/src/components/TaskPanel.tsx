@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentDescriptor, ModelPrefs, NativeSessionInfo, PermissionMode, SessionRecord, StoredEvent } from '../../../shared/types.ts';
-import type { ManagedTask, TaskModel, TaskResult, TaskStatus, TaskSummary } from '../../../daemon/task-types.ts';
+import type { AgentDescriptor, ModelPrefs, NativeSessionInfo, PermissionMode, SessionRecord, StoredEvent, StreamEvent } from '../../../shared/types.ts';
+import type { ManagedTask, TaskActivity, TaskMessage, TaskModel, TaskResult, TaskStatus, TaskSummary } from '../../../daemon/task-types.ts';
 import { ahaClient } from '../lib/client.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import type { RunInput, RunRole, RunView } from '../../../shared/run-types.ts';
@@ -35,6 +35,32 @@ const labels: Record<TaskStatus, string> = {
 };
 const roles: Record<RunRole, string> = { analysis: '分析', summary: '汇总', implement: '实现', review: '审查', verify: '验证' };
 const stateLabel = (value: string) => labels[value as TaskStatus] ?? ({ pending: '等待依赖', blocked: '依赖失败' }[value] || value);
+const messageLabels: Record<TaskMessage['status'], string> = {
+  queued: '待发送', interrupting: '等待当前轮中断', sending: '处理中', processed: '已处理',
+  withdrawn: '已撤回', not_sent: '未发送', incomplete: '处理未完成',
+};
+const activityLabels: Record<string, string> = {
+  pending: '等待中', starting: '启动中', running: '运行中', waiting_approval: '待审批', ready: '等待下一轮',
+  stopped: '已停止', error: '出错', in_progress: '进行中', completed: '已完成', failed: '失败',
+  cancelled: '已中断', canceled: '已中断', end_turn: '已完成', success: '已完成',
+};
+type Approval = Extract<StreamEvent, { type: 'approval_request' }>;
+
+function activityText(event: StreamEvent, toolTitles: ReadonlyMap<string, string>): string {
+  switch (event.type) {
+    case 'turn_start': return '开始处理消息';
+    case 'turn_done': return `本轮结束 · ${activityLabels[event.stopReason ?? ''] ?? event.stopReason ?? 'Agent 未报告原因'}`;
+    case 'status': return activityLabels[event.status] ?? event.status;
+    case 'tool_start': return `工具 · ${event.title}`;
+    case 'tool_update': return `工具 · ${event.title ?? toolTitles.get(event.id) ?? event.id}${event.status ? ` · ${activityLabels[event.status] ?? event.status}` : ''}`;
+    case 'plan': return event.entries.map(({ content, status }) => `${content}${status ? ` · ${activityLabels[status] ?? status}` : ''}`).join('\n');
+    case 'task_progress': return event.text;
+    case 'approval_request': return `待审批 · ${event.title}`;
+    case 'approval_resolved': return '审批已处理';
+    case 'error': return event.message;
+    default: return '';
+  }
+}
 
 function inWorkspace(root: string, cwd: string): boolean {
   const normalize = (value: string) => {
@@ -99,6 +125,9 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   const done = Boolean(task?.finishedAt);
   const allowed = page?.settings.workspaceRoots.some((root) => inWorkspace(root, workspace));
   const [events, setEvents] = useState<StoredEvent[]>([]);
+  const [detail, setDetail] = useState<TaskActivity>();
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [activityError, setActivityError] = useState('');
   const [result, setResult] = useState<TaskResult | null>(null);
 
   const refresh = async () => {
@@ -140,38 +169,81 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
   useEffect(() => { setWorkspace(cwd); }, [cwd]);
   useEffect(() => { if (source) setNativeId(source); }, [source]);
   useEffect(() => {
-    setEvents([]);
     setConfirmDelete(false);
-    setResult(null);
     setFollow('');
     setFollowId(crypto.randomUUID());
+  }, [selected]);
+  useEffect(() => {
+    setEvents([]);
+    setDetail(undefined);
+    setApprovals([]);
+    setActivityError('');
+    setResult(null);
     if (!task) return;
+    const { taskId, sessionId } = task;
     let live = true;
+    let loading = false;
+    let ended = false;
+    let after = 0;
     let timer: number;
+    let expedited = false;
+    const pending = new Map<string, Approval>();
+    const schedule = (delay: number) => {
+      if (expedited && delay > 0) return;
+      clearTimeout(timer);
+      expedited = delay <= 150;
+      if (live && !ended) timer = window.setTimeout(() => {
+        expedited = false;
+        void load();
+      }, delay);
+    };
     const load = async () => {
+      if (loading || !live || ended) return;
+      loading = true;
+      let delay = 1200;
       try {
-        if (task.finishedAt) {
+        const data = await taskCall<TaskActivity>('activity', { taskId, after });
+        if (!live) return;
+        after = data.nextCursor;
+        setDetail(data);
+        setActivityError('');
+        if (data.events.length) {
+          setEvents((old) => [...old, ...data.events].slice(-100));
+          for (const { event } of data.events) {
+            if (event.type === 'approval_request') pending.set(event.id, event);
+            if (event.type === 'approval_resolved') pending.delete(event.id);
+          }
+        }
+        setApprovals(data.task.finishedAt ? [] : [...pending.values()]);
+        if (data.hasMore) {
+          delay = 0;
+        } else if (data.task.finishedAt) {
           let offset: number | null = 0;
           let combined: TaskResult | null = null;
           while (offset !== null && live) {
             const data: { result: (TaskResult & { nextOffset: number | null }) | null } =
-              await taskCall('aha_task_result', { taskId: task.taskId, offset });
+              await taskCall('aha_task_result', { taskId, offset });
             if (!data.result) break;
             const previous = combined as TaskResult | null;
             combined = { ...data.result, text: (previous?.text ?? '') + data.result.text };
             offset = data.result.nextOffset;
           }
           if (live) setResult(combined);
-        } else if (task.status !== 'queued') {
-          const data = await ahaClient.api<{ events: StoredEvent[] }>('GET', `/api/sessions/${task.sessionId}/events`);
-          if (live) setEvents(data.events);
+          ended = true;
         }
-      } catch (e) { if (live) onToast((e as Error).message); }
-      if (live && !task.finishedAt && task.status !== 'queued') timer = window.setTimeout(load, 1500);
+      } catch (e) {
+        if (live) setActivityError((e as Error).message);
+      } finally {
+        loading = false;
+        schedule(delay);
+      }
     };
+    const unsubscribe = ahaClient.onPush((message) => {
+      if (message.sessionId === sessionId && !loading) schedule(150);
+    });
     void load();
-    return () => { live = false; clearTimeout(timer); };
-  }, [task?.taskId, task?.status, onToast]);
+    return () => { live = false; clearTimeout(timer); unsubscribe(); };
+  }, [task?.taskId, task?.sessionId]);
 
   const action = async (run: () => Promise<unknown>) => {
     setBusy(true);
@@ -179,10 +251,22 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
     finally { setBusy(false); }
   };
 
-  const turnStart = events.findLastIndex(({ event }) => event.type === 'turn_start');
-  const currentEvents = events.slice(Math.max(turnStart, 0));
-  const approvals = currentEvents.flatMap(({ event }) => event.type === 'approval_request' &&
-    !currentEvents.some(({ event: later }) => later.type === 'approval_resolved' && later.id === event.id) ? [event] : []);
+  const toolTitles = new Map(events.flatMap(({ event }) => event.type === 'tool_start' ? [[event.id, event.title] as const] : []));
+  const output = result?.text || detail?.preview;
+  const sendFollow = (interrupt: boolean) => {
+    if (!task || !follow.trim() || busy) return;
+    void action(async () => {
+      const input = { taskId: task.taskId, requestId: followId, prompt: follow };
+      if (!done) {
+        await taskCall('message', { ...input, mode: interrupt ? 'interrupt' : 'queue' });
+      } else {
+        const next = await taskCall<TaskSummary>('continue', input);
+        setSelected(next.taskId);
+      }
+      setFollow('');
+      setFollowId(crypto.randomUUID());
+    });
+  };
   const selectRun = (id: string) => { setRunId(id); setSelected(''); setCreating(false); };
   const selectTask = (id: string) => { setSelected(id); setCreating(false); };
   const list = (
@@ -339,28 +423,45 @@ export function TaskPanel({ agents, sessions, modelPrefs, nativeSessions, cwd, s
             setRequestId(crypto.randomUUID());
             setCreating(true);
           }}>在新会话续跑</button>}
-          {(result?.text || currentEvents.some(({ event }) => event.type === 'text_delta')) && <pre className="aha-task-output">{
-            result?.text ?? currentEvents.map(({ event }) => event.type === 'text_delta' ? event.text : '').join('')
-          }</pre>}
-          {!done && currentEvents.some(({ event }) => event.type === 'tool_start') &&
-            <details><summary>本轮活动</summary>{currentEvents.flatMap(({ seq, event }) => event.type === 'tool_start' ? [<p key={seq}>{event.title}</p>] : [])}</details>}
+          {(done ? task.latestForSession && Boolean(session) : task.status !== 'cancelling') &&
+            <form className="aha-task-form" onSubmit={(e) => { e.preventDefault(); sendFollow(false); }}>
+              <label>{done ? '续接消息' : '补充指令'}<textarea className="aha-input" rows={3} required value={follow}
+                maxLength={32768} disabled={busy}
+                onChange={(e) => { setFollow(e.target.value); setFollowId(crypto.randomUUID()); }} /></label>
+              <div className="aha-sidebar-actions">
+                <button className="aha-btn aha-btn-primary" disabled={busy || !follow.trim()}>{done ? '继续会话' : '排队发送'}</button>
+                {!done && task.status !== 'queued' && <button className="aha-btn" type="button"
+                  disabled={busy || !follow.trim() || detail?.messages.some(({ status }) => status === 'interrupting')}
+                  onClick={() => sendFollow(true)}>中断并发送</button>}
+              </div>
+              {!done && <small>排队消息在当前轮结束后发送。优先指令会请求停止当前轮，并在同一会话发送。</small>}
+            </form>}
+          {detail?.messages.length ? <section className="aha-task-activity">
+            <strong>补充指令</strong>
+            <ul>{detail.messages.map((message) => (
+              <li key={message.messageId}><small>{messageLabels[message.status]}</small>
+                <div>{message.text}</div>
+                {message.status === 'queued' && <button className="aha-btn aha-btn-sm" disabled={busy}
+                  onClick={() => void action(() => taskCall('aha_task_withdraw', { taskId: task.taskId, messageId: message.messageId }))}>撤回</button>}
+              </li>
+            ))}</ul>
+          </section> : null}
+          {activityError && <div className="aha-notice error" role="alert">{activityError}</div>}
+          {events.length > 0 && <details open={!done} className="aha-task-activity">
+            <summary>活动与阶段汇报</summary>
+            <ul>{[...events].reverse().map(({ seq, ts, event }) => (
+              <li key={seq}><small>{new Date(ts).toLocaleTimeString()}{event.type === 'task_progress' ? ' · 阶段汇报' : event.type === 'plan' ? ' · 执行计划' : ''}</small>
+                <div>{activityText(event, toolTitles)}</div>
+              </li>
+            ))}</ul>
+          </details>}
+          {output && <pre className="aha-task-output">{output}</pre>}
           {result?.truncated && <small>结果已达到显示上限</small>}
           {native && result?.text && ahaClient.canUpdateContext && <button className="aha-btn aha-btn-sm"
             onClick={() => void action(async () => {
               const sent = await ahaClient.sendContextToAntigravity(result.text);
               if (!sent.ok) throw new Error(sent.reason);
             })}>发送结论到原生对话</button>}
-          {done && task.latestForSession && session && <form className="aha-task-form" onSubmit={(e) => {
-            e.preventDefault();
-            void action(async () => {
-              const next = await taskCall<TaskSummary>('continue', { taskId: task.taskId, requestId: followId, prompt: follow });
-              setSelected(next.taskId);
-            });
-          }}>
-            <label>续接消息<textarea className="aha-input" rows={3} required value={follow}
-              onChange={(e) => { setFollow(e.target.value); setFollowId(crypto.randomUUID()); }} /></label>
-            <button className="aha-btn aha-btn-primary" disabled={busy || !follow.trim()}>继续会话</button>
-          </form>}
         </div>
       ) : run ? (
         <div className="aha-task-form">

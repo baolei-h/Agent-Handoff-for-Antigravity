@@ -122,10 +122,10 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
   }
 
   await start();
-  await t.test('eight model-visible tools and dynamic custom agent registration', async () => {
+  await t.test('model-visible tools and dynamic custom agent registration', async () => {
     const { tools } = await mcp.listTools();
     const names = ['aha_list_agents', 'aha_delegate', 'aha_task_continue', 'aha_task_status',
-      'aha_task_wait', 'aha_task_result', 'aha_task_cancel', 'aha_task_observe'];
+      'aha_task_wait', 'aha_task_result', 'aha_task_cancel', 'aha_task_message', 'aha_task_withdraw', 'aha_task_observe'];
     for (const name of names) {
       const tool = tools.find((entry) => entry.name === name);
       assert.ok(tool, name);
@@ -148,6 +148,73 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     await fs.symlink(root, junction, process.platform === 'win32' ? 'junction' : 'dir');
     assert.match((await call('aha_delegate', input({ cwd: junction }), true)).error, /outside/);
     assert.match((await call('aha_delegate', input({ permissionMode: 'yolo' }), true)).error, /permissionMode/);
+  });
+
+  await t.test('public progress while running, priority interrupt, withdraw and idempotent same-session messages', async () => {
+    const task = await delegate({ prompt: 'test:show-progress test:permission' });
+    await waitFor(task, 'waiting_approval');
+    const observe = async () => call('aha_task_observe', { taskId: task.taskId });
+    const detail = async () => (await api('/api/tasks/activity', { taskId: task.taskId })).data;
+    const observed = await observe();
+    assert.equal(observed.events.find(({ type }) => type === 'task_progress').text, 'Fixtures collected.');
+    assert.equal(observed.events.find(({ type }) => type === 'plan').entries[0].content, 'Collect fixtures');
+    assert.ok(observed.events.some(({ type, status }) => type === 'tool_update' && status === 'completed'));
+    assert.ok(!JSON.stringify(observed).includes('private'));
+    assert.ok(!(await detail()).events.some(({ event }) => event.type === 'thought_delta'));
+    assert.match((await detail()).preview, /Fixtures collected/);
+    const send = (requestId, prompt, mode) => call('aha_task_message', { taskId: task.taskId, requestId, prompt, mode });
+    const withdrawn = await send('withdraw', 'should not be delivered');
+    const queued = await send('queue', 'test:normal');
+    assert.equal((await send('queue', 'test:normal')).messageId, queued.messageId);
+    assert.match((await call('aha_task_message', {
+      taskId: task.taskId, requestId: 'queue', prompt: 'different payload',
+    }, true)).error, /requestId/);
+    assert.equal((await call('aha_task_withdraw', { taskId: task.taskId, messageId: withdrawn.messageId })).status, 'withdrawn');
+    assert.equal((await observe()).pendingMessages, 1);
+    assert.equal((await api('/api/tasks/model', { taskId: task.taskId, modelId: 'fixture-model-b' }, daemon.token, 'PATCH')).status, 200);
+    const priority = await send('priority', 'test:priority', 'interrupt');
+    assert.equal(priority.status, 'interrupting');
+    await call('aha_task_withdraw', { taskId: task.taskId, messageId: priority.messageId }, true);
+    const done = await waitFor(task, 'succeeded');
+    assert.equal(done.sessionId, task.sessionId);
+    assert.equal(done.pendingApprovals, 0);
+    assert.equal(done.effectiveModel, 'fixture-model-b');
+    const text = (await result(task)).result.text;
+    const turns = /priority 2 in ([\w-]+)\s+fixture answer 3 in ([\w-]+)/.exec(text);
+    assert.ok(turns, text);
+    assert.equal(turns[1], turns[2]);
+    assert.deepEqual((await detail()).messages.map(({ status }) => status), ['processed', 'withdrawn', 'processed']);
+    assert.equal((await send('priority', 'test:priority', 'interrupt')).status, 'processed');
+    await call('aha_task_message', { taskId: task.taskId, requestId: 'too-late', prompt: 'test:normal' }, true);
+    assert.equal((await observe()).pendingMessages, 0);
+  });
+
+  await t.test('pipeline waits for accepted follow-ups and only advances after the last approval', async () => {
+    const local = await api('/api/runs/start', {
+      kind: 'pipeline', requestId: 'fixture-run-messages', sourceSessionId: 'fixture-run', cwd: workspace,
+      prompt: 'test:permission', implement: { agentId: fixture.id, permissionMode: 'ask' },
+      review: { agentId: fixture.id, permissionMode: 'auto-edit' }, verify: { agentId: fixture.id, permissionMode: 'auto-edit' },
+    });
+    assert.equal(local.status, 200, JSON.stringify(local.data));
+    const { nodes: [initial] } = await waitRun(local.data, ({ nodes }) => nodes[0].pendingApprovals === 1);
+    const response = await api('/api/tasks/message', { taskId: initial.taskId, requestId: 'second-approval', prompt: 'test:permission' });
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    const approve = () => api(`/api/sessions/${initial.sessionId}/approve`, { approvalId: '1001', optionId: 'approve' });
+    assert.equal((await approve()).status, 200);
+    let activity;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      activity = (await api('/api/tasks/activity', { taskId: initial.taskId })).data;
+      if (activity.events.filter(({ event }) => event.type === 'approval_request').length === 2) break;
+      await sleep(40);
+    }
+    assert.equal(activity.events.filter(({ event }) => event.type === 'approval_request').length, 2);
+    assert.equal(activity.messages[0].status, 'sending');
+    const running = await call('aha_run_status', { runId: local.data.runId });
+    assert.equal(running.nodes[0].status, 'waiting_approval');
+    assert.equal(running.nodes[1].taskId, undefined);
+    assert.equal((await approve()).status, 200);
+    const completed = await waitRun(local.data, ({ status }) => status === 'succeeded');
+    assert.equal(completed.nodes[0].result, 'approved\n\napproved');
   });
 
   await t.test('manual permission, idempotency, result isolation and continuation', async () => {
@@ -209,6 +276,13 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     assert.equal(expired.pendingApprovals, 0);
     assert.ok(expired.finishedAt >= expired.startedAt);
     assert.match((await result(timeout)).result.error, /timeout/);
+    const cancelled = await delegate({ prompt: 'test:permission' });
+    await waitFor(cancelled, 'waiting_approval');
+    await call('aha_task_message', { taskId: cancelled.taskId, requestId: 'never-run', prompt: 'test:normal' });
+    await waitFor(await cancel(cancelled), 'cancelled');
+    const cancelledActivity = (await api('/api/tasks/activity', { taskId: cancelled.taskId })).data;
+    assert.equal(cancelledActivity.messages[0].status, 'not_sent');
+    assert.equal(cancelledActivity.events.filter(({ event }) => event.type === 'turn_start').length, 1);
   });
 
   await t.test('seven workers of one agent type, two distinct types and overlapping directory exclusion', async () => {
@@ -261,6 +335,14 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     await waitFor(task, 'succeeded');
     assert.equal((await run(['result', task.taskId])).result.text, 'approved');
     assert.ok((await run(['tasks'])).tasks.some((item) => item.taskId === task.taskId));
+    const running = await delegate({ prompt: 'test:permission' });
+    await waitFor(running, 'waiting_approval');
+    const queued = await run(['message', running.taskId, 'discard this intent']);
+    assert.equal(queued.status, 'queued');
+    assert.equal((await run(['withdraw', running.taskId, queued.messageId])).status, 'withdrawn');
+    assert.equal((await run(['message', running.taskId, '--interrupt', 'test:priority'])).status, 'interrupting');
+    await waitFor(running, 'succeeded');
+    assert.match((await run(['result', running.taskId])).result.text, /^priority 2 in /);
   });
 
   await t.test('collaboration failures block dependants, retry preserves successful nodes and history can be managed', async () => {
@@ -412,6 +494,8 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     const request = input({ prompt: 'test:permission' });
     const active = await call('aha_delegate', request);
     await waitFor(active, 'waiting_approval');
+    const pending = { taskId: active.taskId, requestId: 'not-replayed', prompt: 'test:normal' };
+    await call('aha_task_message', pending);
     const queued = await delegate();
     assert.equal((await status(queued)).status, 'queued');
     await stop();
@@ -423,6 +507,7 @@ test('TaskScheduler over MCP and the real daemon, SQLite and ACP runner', { time
     assert.ok((await api('/api/runs')).data.runs.some((run) => run.status === 'succeeded'));
     assert.equal((await call('aha_list_agents')).maxConcurrent, 1);
     assert.equal((await status(active)).status, 'interrupted');
+    assert.equal((await call('aha_task_message', pending)).status, 'not_sent');
     assert.equal((await call('aha_delegate', request)).taskId, active.taskId);
     await waitFor(queued, 'succeeded');
     assert.match((await result(queued)).result.text, /^fixture answer 1 in /);

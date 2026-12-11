@@ -918,7 +918,8 @@ export class SessionManager {
       try {
         const runner = await this.startRunner(sessionId);
         if (this.disposed || !this.store.getSession(sessionId)) return;
-        if (this.manualCancelSessions.has(sessionId)) {
+        if (this.manualCancelSessions.has(sessionId) ||
+          (this.store.getSession(sessionId)?.scheduled && this.interruptCancelSessions.has(sessionId))) {
           this.emitEvent(sessionId, { type: 'turn_done', stopReason: 'cancelled' });
           return;
         }
@@ -988,6 +989,10 @@ export class SessionManager {
     if (!session?.scheduled) throw new HttpError(404, 'Scheduled session not found');
     if (this.isTurnActive(sessionId, session)) throw new HttpError(409, 'A turn is already running');
     await this.startTurn(sessionId, prompt);
+  }
+
+  reportTaskProgress(sessionId: string, text: string): void {
+    this.emitEvent(sessionId, { type: 'task_progress', text });
   }
 
   async prepareScheduledModel(sessionId: string, modelId: string, effort?: string): Promise<void> {

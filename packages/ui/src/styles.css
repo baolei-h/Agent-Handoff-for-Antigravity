@@ -2366,3 +2366,6 @@ a:focus-visible {
 .aha-task-form .aha-notice button { margin: 5px; }
 .aha-task-form pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .aha-task-output { padding: 12px; border: 1px solid var(--aha-border); border-radius: 7px; }
+.aha-task-activity ul { display: grid; gap: 6px; max-height: 18rem; overflow-y: auto; margin: 6px 0 0; padding: 0; list-style: none; }
+.aha-task-activity li { padding: 6px 8px; border: 1px solid var(--aha-border); border-radius: 5px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.aha-task-activity li button { margin-top: 4px; }

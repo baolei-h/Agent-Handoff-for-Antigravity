@@ -30,7 +30,8 @@ In a native conversation, ask Antigravity to use AHA to delegate a focused task.
 | `aha_list_agents` | Available agents, allowed roots and concurrency limit |
 | `aha_delegate` | A new queued task for a registered agent. Supply `requestId`, `agentId`, absolute `cwd`, `prompt`, and either `sourceSessionId` or `parentTaskId`. Optional fields include `context`, `modelId`, `effort` and `timeoutMs`. |
 | `aha_task_status`, `aha_task_wait` | A task summary. Wait returns on a pending approval, terminal state or the requested wait limit (up to 20 seconds). |
-| `aha_task_observe` | A bounded page of activity metadata. Pass `nextCursor` back as `after` for the next page. |
+| `aha_task_message`, `aha_task_withdraw` | Queue an instruction for the same task with `taskId`, `requestId` and `prompt`. Set `mode` to `interrupt` to request a priority turn. Withdraw a queued instruction by `taskId` and `messageId`. |
+| `aha_task_observe` | A bounded page of public progress updates, plan and tool activity. Pass `nextCursor` back as `after` for the next page. |
 | `aha_task_result` | The terminal answer, stop reason and any error. Pass `nextOffset` as `offset` to read successive pages. |
 | `aha_task_cancel` | Cancellation of queued or running work. Wait for the terminal state if the worker is still stopping. |
 | `aha_task_continue` | A new task in the same worker session. Supply `taskId`, a new `requestId` and a follow-up `prompt`. The runner uses native session recovery when available and the existing Workbench wake behavior otherwise. |
@@ -43,6 +44,8 @@ The delegation form also supports parallel analysis followed by synthesis and an
 
 Use the task sidebar to switch between current work and session history. Finished sessions can be archived, restored or deleted. Run dependencies and results remain available after session history is deleted.
 
+Open a running task to queue a follow-up, withdraw it before dispatch, or request an interrupt and send a priority instruction. The priority instruction starts in the same session after the current turn ends. The activity panel shows the plans, tools, approvals and public progress the agent reports. All turns share the task's execution deadline. Dependent stages wait until the node has handled its accepted follow-ups.
+
 In PowerShell, add the installed plugin's `dist` directory to your session's `PATH` to run `aha` directly.
 
 ```powershell
@@ -54,6 +57,8 @@ aha tasks
 ```
 
 Commands return JSON. Use `aha status`, `wait`, `result`, `cancel`, `model` or `continue` with the task ID.
+
+Use `aha message <task-id> "Follow-up"` to queue an instruction, `--interrupt` to request a priority turn, and `aha withdraw <task-id> <message-id>` to remove a queued instruction. Use `aha observe <task-id>` for progress.
 
 Run `npm run verify:tasks` after building to exercise dispatch, permission requests, idempotency, failure and timeout, concurrency and restart through a test ACP agent.
 

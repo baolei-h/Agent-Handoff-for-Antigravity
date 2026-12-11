@@ -109,7 +109,8 @@ export class Store {
     const rows = this.db.prepare(`
       SELECT seq, ts, json FROM events
       WHERE session_id = ? AND seq > ? AND seq <= ?
-        AND type IN ('status', 'tool_start', 'tool_update', 'approval_request', 'approval_resolved', 'turn_done', 'error')
+        AND type IN ('turn_start', 'status', 'tool_start', 'tool_update', 'plan', 'task_progress',
+          'approval_request', 'approval_resolved', 'turn_done', 'error')
       ORDER BY seq LIMIT ?
     `).all(sessionId, after, through, limit) as { seq: number; ts: number; json: string }[];
     return rows.map((row) => ({ seq: row.seq, ts: row.ts, event: JSON.parse(row.json) as StreamEvent }));

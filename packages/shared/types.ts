@@ -144,6 +144,7 @@ export type StreamEvent =
   | { type: 'turn_start'; turnId: string; text: string; attachments?: ImageAttachment[] }
   | { type: 'text_delta'; text: string }
   | { type: 'thought_delta'; text: string }
+  | { type: 'task_progress'; text: string }
   | { type: 'tool_start'; id: string; title: string; kind?: string; input?: unknown }
   | { type: 'tool_update'; id: string; status?: string; title?: string; output?: string }
   | { type: 'approval_request'; id: string; title: string; kind?: string; input?: unknown; options: ApprovalOption[] }
